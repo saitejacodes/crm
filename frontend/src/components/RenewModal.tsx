@@ -71,38 +71,40 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
         </div>
         {q?.offer_name && !custom && <p className="rounded-md bg-plate-green-soft px-3 py-2 text-sm text-[#14663b]">{q.offer_name}: {inr(q.discount)} off</p>}
 
-        <div className="flex gap-2">
-          <input className="input" placeholder="Offer code (optional)" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
-          <Button variant="line" onClick={() => setApplied(code.trim())} disabled={!code.trim() || code.trim() === applied}>Apply</Button>
-        </div>
-
         <Segmented label="Paid by" value={method} onChange={setMethod}
-          options={[{ value: "cash", label: "Cash" }, { value: "upi", label: "UPI at desk" }]} />
-        {method === "upi" && <Field label="UTR (optional)"><input className="input" value={utr} onChange={(e) => setUtr(e.target.value)} /></Field>}
+          options={[{ value: "cash", label: "Paid cash" }, { value: "upi", label: "Paid UPI at desk" }]} />
+        {method === "upi" && <Field label="UTR number (optional)"><input className="input" value={utr} onChange={(e) => setUtr(e.target.value)} /></Field>}
 
-        {isOwner && (
-          <div className="rounded-lg border border-dashed border-[#cfd3ce] p-3">
-            <label className="flex items-center gap-2 text-sm font-medium">
-              <input type="checkbox" checked={custom} onChange={(e) => { setCustom(e.target.checked); setAmount(String(q?.price ?? "")); }} />
-              Give a custom price (owner only)
-            </label>
-            {custom && (
-              <div className="mt-3 grid grid-cols-[120px_1fr] gap-2">
-                <Field label="Amount, ₹"><input className="input" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ""))} /></Field>
-                <Field label="Reason"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Couple membership" /></Field>
-              </div>
-            )}
+        <details className="rounded-lg border border-line" open={!!applied || custom}>
+          <summary className="cursor-pointer px-3.5 py-2.5 text-sm font-semibold text-muted">{isOwner ? "Offer code or custom price" : "Have an offer code?"}</summary>
+          <div className="space-y-3 px-3.5 pb-3.5">
+            <div className="flex gap-2">
+              <input className="input" placeholder="Offer code" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} />
+              <Button variant="line" onClick={() => setApplied(code.trim())} disabled={!code.trim() || code.trim() === applied}>Apply</Button>
+            </div>
+            {isOwner && (<>
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input type="checkbox" checked={custom} onChange={(e) => { setCustom(e.target.checked); setAmount(String(q?.price ?? "")); }} />
+                Charge a different amount (owner only)
+              </label>
+              {custom && (
+                <div className="grid grid-cols-[120px_1fr] gap-2">
+                  <Field label="Amount, ₹"><input className="input" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, ""))} /></Field>
+                  <Field label="Reason"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Couple membership" /></Field>
+                </div>
+              )}
+            </>)}
           </div>
-        )}
+        </details>
 
         <div className="flex items-baseline justify-between rounded-lg bg-chalk px-4 py-3">
-          <span>New end date <strong>{fmtDate(end)}</strong></span>
+          <span>Valid till <strong>{fmtDate(end)}</strong></span>
           <span className="h-display text-2xl font-bold">{inr(finalPrice)}</span>
         </div>
         <ErrorText>{err}</ErrorText>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} busy={busy} disabled={!q || (custom && amount === "")}>Record {inr(finalPrice)} payment</Button>
+          <Button onClick={save} busy={busy} disabled={!q || (custom && amount === "")} className="min-h-[48px]">Save, {inr(finalPrice)} received</Button>
         </div>
       </div>
     </Modal>

@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, fmtDate, fmtTime, inr, whatsappLink, type Member } from "../api";
 import { useAuth } from "../auth";
 import AddMemberModal from "../components/AddMemberModal";
+import FindMember from "../components/FindMember";
 import { useApi } from "../hooks";
 import { Button, Empty, Panel, PlateDot, Spinner, statusText, useToast } from "../ui";
 import type { Payment } from "../api";
@@ -51,7 +52,7 @@ export default function Dashboard() {
   const due = [...data.expiring, ...data.recently_expired];
   const figures = [
     { v: data.counts.active + data.counts.expiring, l: "Active members" },
-    { v: data.checkins_today, l: "Checked in today" },
+    { v: data.checkins_today, l: "In the gym today" },
     { v: data.counts.expiring, l: "Ending this week" },
     user?.role === "owner" ? { v: inr(data.revenue_this_month ?? 0), l: "Collected this month" } : { v: data.pending_payments, l: "Payments to confirm" },
   ];
@@ -59,107 +60,114 @@ export default function Dashboard() {
   const visMax = Math.max(1, ...data.attendance_14d.map((r) => r.count));
 
   return (
-    <div className="space-y-7">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="text-sm text-muted">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</div>
-          <h1 className="h-display text-[40px] font-bold leading-[1.05] sm:text-[44px]">{greeting()}, {user?.name.split(" ")[0]}</h1>
+          <h1 className="h-display text-[34px] font-bold leading-[1.05] sm:text-[40px]">{greeting()}, {user?.name.split(" ")[0]}</h1>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button variant="line" onClick={() => nav("/attendance")}>Check in a member</Button>
-          <Button onClick={() => setAdding(true)}>Add member</Button>
-        </div>
+        <Button onClick={() => setAdding(true)} className="max-sm:w-full">+ Add new member</Button>
       </div>
 
-      {data.running_offers.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[10px] bg-plate-green-soft px-5 py-3 text-[#14663b]">
-          <span className="font-semibold">Running now:</span>
-          {data.running_offers.map((o) => (
-            <span key={o.id}>{o.name}{o.code ? ` (code ${o.code})` : ""}, till {fmtDate(o.ends_on)}</span>
+      <FindMember onChange={() => { reload(); reloadPending(); }} />
+
+      {data.blocked_punches_today.length > 0 && (
+        <div className="rounded-xl border border-[#efc3c9] bg-plate-red-soft px-4 py-3 text-[#a51f30]">
+          <span className="font-semibold">Tried to enter with an expired plan today: </span>
+          {data.blocked_punches_today.map((b, i) => (
+            <span key={b.member_id}>{i ? ", " : ""}<Link to={`/members/${b.member_id}`} className="font-semibold text-[#a51f30] underline">{b.name}</Link> at {fmtTime(b.at)}</span>
           ))}
         </div>
       )}
 
-      <div className="flex flex-wrap rounded-[10px] border border-line bg-white">
-        {figures.map((f) => (
-          <div key={f.l} className="min-w-[150px] flex-1 border-r border-[#eceeea] px-5 py-4 last:border-r-0">
-            <div className="h-display tabular text-[34px] font-semibold leading-tight">{f.v}</div>
+      <div className="grid grid-cols-2 overflow-hidden rounded-xl border border-line bg-white lg:grid-cols-4">
+        {figures.map((f, i) => (
+          <div key={f.l} className={`px-5 py-4 ${i % 2 ? "" : "border-r"} ${i < 2 ? "border-b lg:border-b-0" : ""} border-[#eceeea] lg:border-r lg:last:border-r-0`}>
+            <div className="h-display tabular text-[32px] font-semibold leading-tight">{f.v}</div>
             <div className="text-sm text-muted">{f.l}</div>
           </div>
         ))}
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Panel title="UPI payments to confirm" aside={`${pending?.length ?? 0} waiting`} pad={false}>
-          {!pending?.length ? <Empty>All caught up. New UPI payments from members show up here.</Empty> : pending.map((p) => (
-            <div key={p.id} className="flex flex-wrap items-center gap-3 border-b border-[#eceeea] px-5 py-3.5 last:border-b-0">
-              <div className="min-w-[180px] flex-1">
-                <div className="font-semibold">{p.member_name} <span className="font-normal text-muted">{p.member_code}</span></div>
-                <div className="text-sm text-muted">{p.plan_name} plan, UTR {p.utr}{p.discount ? `, ${p.discount_note}` : ""}</div>
+        <Panel title="Payments to confirm" aside={pending?.length ? `${pending.length} waiting` : undefined} pad={false}>
+          {!pending?.length ? <Empty>Nothing to confirm. When a member pays by UPI from their phone, it shows up here.</Empty> : <>
+            <p className="border-b border-[#eceeea] bg-[#fafbf9] px-5 py-2.5 text-[13px] text-muted">Open the bank app, find the UTR number, then tap Confirm.</p>
+            {pending.map((p) => (
+              <div key={p.id} className="border-b border-[#eceeea] px-5 py-4 last:border-b-0">
+                <div className="flex items-baseline justify-between gap-3">
+                  <div className="font-semibold">{p.member_name}</div>
+                  <div className="h-display tabular text-[26px] font-semibold leading-none">{inr(p.amount)}</div>
+                </div>
+                <div className="text-sm text-muted">{p.plan_name} plan{p.discount ? `, ${p.discount_note}` : ""}</div>
+                <div className="tabular mt-0.5 text-sm">UTR <span className="font-semibold tracking-wide">{p.utr}</span></div>
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" busy={busyId === p.id} onClick={() => act(p, true)} className="flex-1 sm:flex-none">Money received, confirm</Button>
+                  <Button size="sm" variant="red" disabled={busyId === p.id} onClick={() => act(p, false)}>Not received</Button>
+                </div>
               </div>
-              <div className="h-display tabular text-2xl font-semibold">{inr(p.amount)}</div>
-              <div className="flex gap-1.5">
-                <Button size="sm" variant="red" disabled={busyId === p.id} onClick={() => act(p, false)}>Not received</Button>
-                <Button size="sm" busy={busyId === p.id} onClick={() => act(p, true)}>Confirm</Button>
-              </div>
-            </div>
-          ))}
+            ))}
+          </>}
         </Panel>
 
-        <Panel title="Renewals due" aside="Next days and lapsed" pad={false}>
-          {!due.length ? <Empty>Nobody is due. Members ending soon show up here.</Empty> : due.map((m) => (
+        <Panel title="Renewals due" aside="This week and lapsed" pad={false}>
+          {!due.length ? <Empty>Nobody is due this week.</Empty> : due.map((m) => (
             <div key={m.id} className="flex items-center gap-3 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
               <PlateDot status={m.status} size={14} />
               <Link to={`/members/${m.id}`} className="min-w-0 flex-1 text-ink hover:text-ink">
                 <span className="block font-semibold">{m.name}</span>
-                <span className="block text-sm text-muted">{statusText(m)}, {m.plan}</span>
+                <span className={`block text-sm ${m.status === "expired" ? "text-[#a51f30]" : "text-muted"}`}>{statusText(m)}</span>
               </Link>
-              <a className="inline-flex min-h-[34px] items-center rounded-md border border-[#cfd3ce] bg-white px-3 text-sm font-semibold text-ink hover:border-ink hover:text-ink"
-                href={whatsappLink(m.phone, reminderText(m, data.gym_name))} target="_blank" rel="noopener">Remind on WhatsApp</a>
+              <a className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-[#cfd3ce] bg-white px-3 text-sm font-semibold text-ink hover:border-ink hover:text-ink"
+                href={whatsappLink(m.phone, reminderText(m, data.gym_name))} target="_blank" rel="noopener">Remind<span className="max-sm:hidden">on WhatsApp</span></a>
             </div>
           ))}
         </Panel>
       </div>
 
-      {data.blocked_punches_today.length > 0 && (
-        <Panel title="Tried to enter with an expired plan" aside="Fingerprint, today" pad={false}>
-          {data.blocked_punches_today.map((b) => (
-            <div key={b.member_id} className="flex items-center gap-3 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
-              <PlateDot status="expired" size={14} />
-              <Link to={`/members/${b.member_id}`} className="flex-1 font-semibold text-ink">{b.name} <span className="font-normal text-muted">{b.code}</span></Link>
-              <span className="text-sm text-muted">{fmtTime(b.at)}</span>
-            </div>
-          ))}
-        </Panel>
+      {data.running_offers.length > 0 && (
+        <p className="text-sm text-muted">
+          <span className="font-semibold text-[#14663b]">Offers running: </span>
+          {data.running_offers.map((o) => `${o.name}${o.code ? ` (code ${o.code})` : ""} till ${fmtDate(o.ends_on)}`).join(" · ")}
+        </p>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        {data.revenue_by_month && (
-          <Panel title="Collections" aside="Owner only">
-            <div className="flex h-[170px] items-end gap-3.5">
-              {data.revenue_by_month.map((r, i, a) => (
-                <div key={r.month} className="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
-                  <span className="tabular text-[13px] text-muted">{r.amount >= 1000 ? (r.amount / 1000).toFixed(1) + "k" : r.amount}</span>
-                  <div className="w-full max-w-[46px] rounded-t" title={inr(r.amount)}
-                    style={{ height: Math.max(2, (r.amount / revMax) * 120), background: i === a.length - 1 ? "#22679a" : "#bcd6ea" }} />
-                  <span className="text-[13px] text-muted">{r.month.split(" ")[0]}</span>
+      <details className="group rounded-xl border border-line bg-white">
+        <summary className="flex cursor-pointer list-none items-center justify-between px-5 py-4">
+          <span className="h-display text-2xl font-semibold">{data.revenue_by_month ? "Money and visits, by month" : "Visits, last 14 days"}</span>
+          <span className="text-sm font-semibold text-plate-blue group-open:hidden">Show</span>
+          <span className="hidden text-sm font-semibold text-plate-blue group-open:inline">Hide</span>
+        </summary>
+        <div className="grid gap-8 border-t border-[#eceeea] p-5 lg:grid-cols-2">
+          {data.revenue_by_month && (
+            <div>
+              <div className="mb-3 text-sm font-semibold text-muted">Collected each month</div>
+              <div className="flex h-[160px] items-end gap-3.5">
+                {data.revenue_by_month.map((r, i, a) => (
+                  <div key={r.month} className="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+                    <span className="tabular text-[13px] text-muted">{r.amount >= 1000 ? (r.amount / 1000).toFixed(1) + "k" : r.amount}</span>
+                    <div className="w-full max-w-[46px] rounded-t" title={inr(r.amount)}
+                      style={{ height: Math.max(2, (r.amount / revMax) * 110), background: i === a.length - 1 ? "#22679a" : "#bcd6ea" }} />
+                    <span className="text-[13px] text-muted">{r.month.split(" ")[0]}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          <div>
+            <div className="mb-3 text-sm font-semibold text-muted">Check-ins, last 14 days</div>
+            <div className="flex h-[160px] items-end gap-1.5">
+              {data.attendance_14d.map((r, i, a) => (
+                <div key={r.day} className="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+                  <div className="w-full rounded-t-[3px]" title={`${fmtDate(r.day)}: ${r.count}`}
+                    style={{ height: Math.max(2, (r.count / visMax) * 125), background: i === a.length - 1 ? "#1b8a4f" : "#c5dfd0" }} />
+                  <span className="text-xs text-muted">{new Date(r.day + "T00:00:00").toLocaleDateString("en-IN", { weekday: "narrow" })}</span>
                 </div>
               ))}
             </div>
-          </Panel>
-        )}
-        <Panel title="Check-ins, last 14 days">
-          <div className="flex h-[170px] items-end gap-1.5">
-            {data.attendance_14d.map((r, i, a) => (
-              <div key={r.day} className="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
-                <div className="w-full rounded-t-[3px]" title={`${fmtDate(r.day)}: ${r.count}`}
-                  style={{ height: Math.max(2, (r.count / visMax) * 130), background: i === a.length - 1 ? "#1b8a4f" : "#c5dfd0" }} />
-                <span className="text-xs text-muted">{new Date(r.day + "T00:00:00").toLocaleDateString("en-IN", { weekday: "narrow" })}</span>
-              </div>
-            ))}
           </div>
-        </Panel>
-      </div>
+        </div>
+      </details>
 
       {adding && <AddMemberModal onClose={() => setAdding(false)} onAdded={(m) => { setAdding(false); toast(`${m.name} added as ${m.code}.`); nav(`/members/${m.id}`); }} />}
     </div>

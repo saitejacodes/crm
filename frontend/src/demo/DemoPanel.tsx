@@ -39,7 +39,7 @@ export default function DemoPanel() {
   }
 
   return (
-    <div className="fixed bottom-[84px] right-3 z-[60] flex flex-col-reverse items-end font-sans md:bottom-5">
+    <div className="fixed bottom-[84px] right-3 z-[35] flex flex-col-reverse items-end font-sans md:bottom-5">
       <button onClick={() => setOpen((o) => !o)} aria-expanded={open}
         className="rounded-full bg-plate-yellow px-3.5 py-1.5 text-sm font-semibold text-ink shadow-[0_2px_10px_rgba(0,0,0,.2)]">
         {open ? "Close demo" : "Demo"}

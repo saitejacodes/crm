@@ -38,7 +38,7 @@ export default function Members() {
   }, [data, q, f]);
 
   const opts: { value: F; label: string }[] = [
-    { value: "all", label: `All ${counts.all}` }, { value: "active", label: `Active ${counts.active}` },
+    { value: "all", label: `All ${counts.all}` },
     { value: "expiring", label: `Ending soon ${counts.expiring}` }, { value: "expired", label: `Expired ${counts.expired}` },
     { value: "new", label: `No plan ${counts.new}` },
     ...(counts.inactive ? [{ value: "inactive" as F, label: `Disabled ${counts.inactive}` }] : []),
@@ -50,42 +50,34 @@ export default function Members() {
         {user?.role === "trainer" ? "My members" : "Members"}
       </PageTitle>
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <div className="w-full max-w-[380px]">
+        <div className="w-full md:max-w-[380px]">
           <label htmlFor="msearch" className="sr-only">Search members</label>
-          <input id="msearch" className="input" placeholder="Search by name, phone or member ID" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input id="msearch" className="input" placeholder="Search name or mobile number" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <Segmented label="Filter by status" value={f} onChange={setF} options={opts} />
       </div>
 
       {!data ? <Spinner /> : (
-        <div className="overflow-x-auto rounded-[10px] border border-line bg-white">
-          <table className="w-full min-w-[780px] border-collapse text-[15px]">
-            <thead>
-              <tr className="text-left text-sm text-muted">
-                <th className="px-5 py-3 font-medium">Member</th><th className="p-3 font-medium">Phone</th>
-                <th className="p-3 font-medium">Plan</th><th className="p-3 font-medium">Valid till</th>
-                <th className="p-3 font-medium">Status</th><th className="p-3 font-medium">Trainer</th>
-                <th className="p-3 font-medium">Finger</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((m) => (
-                <tr key={m.id} className="cursor-pointer border-t border-[#eceeea] hover:bg-[#fafbf9]" onClick={() => nav(`/members/${m.id}`)}>
-                  <td className="px-5 py-3">
-                    <Link to={`/members/${m.id}`} className="font-semibold text-ink hover:text-plate-blue" onClick={(e) => e.stopPropagation()}>{m.name}</Link>
-                    <div className="text-[13px] text-muted">{m.code}</div>
-                  </td>
-                  <td className="tabular p-3">{m.phone}</td>
-                  <td className="p-3">{m.plan ?? "None"}</td>
-                  <td className="tabular p-3">{m.end_date ? fmtDate(m.end_date) : "—"}</td>
-                  <td className="p-3">{m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Disabled</span>}</td>
-                  <td className="p-3 text-muted">{m.trainer_name ?? "Not assigned"}</td>
-                  <td className="p-3 text-sm text-muted">{m.has_fingerprint ? "Saved" : "Not yet"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {!rows.length && <Empty>{data.length ? "No members match. Clear the search or pick another filter." : "No members yet. Add your first member to get started."}</Empty>}
+        <div className="overflow-hidden rounded-xl border border-line bg-white">
+          <div className="hidden grid-cols-[1.6fr_1fr_1fr_1.2fr] gap-3 border-b border-[#eceeea] px-5 py-3 text-sm text-muted md:grid">
+            <span>Member</span><span>Mobile</span><span>Plan</span><span>Status</span>
+          </div>
+          {rows.map((m) => (
+            <Link key={m.id} to={`/members/${m.id}`}
+              className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 border-b border-[#eceeea] px-4 py-3.5 text-ink last:border-b-0 hover:bg-[#fafbf9] hover:text-ink md:grid-cols-[1.6fr_1fr_1fr_1.2fr] md:px-5">
+              <span className="min-w-0">
+                <span className="block truncate font-semibold">{m.name}</span>
+                <span className="block text-[13px] text-muted md:hidden">{m.phone}{m.plan ? ` · ${m.plan}` : ""}</span>
+              </span>
+              <span className="tabular hidden md:block">{m.phone}</span>
+              <span className="hidden md:block">{m.plan ?? <span className="text-muted">No plan</span>}</span>
+              <span className="justify-self-end md:justify-self-start">
+                {m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Disabled</span>}
+                {m.is_active && m.end_date && m.status !== "new" && <span className="ml-2 hidden text-[13px] text-muted lg:inline">till {fmtDate(m.end_date)}</span>}
+              </span>
+            </Link>
+          ))}
+          {!rows.length && <Empty>{data.length ? "No members match. Clear the search or tap All." : "No members yet. Add your first member to get started."}</Empty>}
         </div>
       )}
       {adding && <AddMemberModal onClose={() => setAdding(false)} onAdded={(m) => { setAdding(false); reload(); toast(`${m.name} added as ${m.code}.`); nav(`/members/${m.id}`); }} />}
