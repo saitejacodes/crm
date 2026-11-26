@@ -43,8 +43,8 @@ export default function MemberDetail() {
     <div className="space-y-5">
       <Link to="/members" className="inline-block text-sm font-semibold text-muted hover:text-ink">Back to members</Link>
       <div className="flex flex-wrap items-start gap-6">
-        <div className="flex w-full flex-col items-center gap-4 rounded-[10px] border border-line bg-white p-6 text-center md:w-[340px]">
-          <PlateGauge status={m.status} daysLeft={m.days_left} totalDays={totalDays} />
+        <div className="flex w-full flex-col items-center gap-4 rounded-[10px] border border-line bg-white p-5 text-center sm:p-6 md:w-[340px]">
+          <PlateGauge status={m.status} daysLeft={m.days_left} totalDays={totalDays} className="h-[132px] w-[132px] md:h-[200px] md:w-[200px]" />
           <div>
             <div className="h-display text-[30px] font-bold leading-tight">{m.name}</div>
             <div className="text-sm text-muted">{m.code}, member since {fmtDate(m.joined_on)}</div>

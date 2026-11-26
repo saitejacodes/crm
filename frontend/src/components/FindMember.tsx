@@ -6,7 +6,7 @@ import { Button, PlateDot, statusText, useToast } from "../ui";
 import RenewModal from "./RenewModal";
 
 /** The one box the desk needs: type a name or number, then check in or renew right there. */
-export default function FindMember({ autoFocus, onChange, placeholder = "Find a member: name or mobile number" }:
+export default function FindMember({ autoFocus, onChange, placeholder = "Find member: name or mobile" }:
   { autoFocus?: boolean; onChange?: () => void; placeholder?: string }) {
   const toast = useToast();
   const { data: members, reload: reloadMembers } = useApi<Member[]>("/api/members");

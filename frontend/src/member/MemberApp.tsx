@@ -12,6 +12,18 @@ const TABS = [
   { to: "/plan", label: "My plan" }, { to: "/history", label: "History" },
 ];
 
+function TabIcon({ to }: { to: string }) {
+  const p = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden>
+      {to === "/" && <path d="M3.5 11 12 4l8.5 7M6 9.5V20h12V9.5" {...p} />}
+      {to === "/checkin" && <><rect x="4" y="4" width="6" height="6" rx="1" {...p} /><rect x="14" y="4" width="6" height="6" rx="1" {...p} /><rect x="4" y="14" width="6" height="6" rx="1" {...p} /><path d="M14 14h2v2M20 14v6h-6v-2M17 17h0" {...p} /></>}
+      {to === "/plan" && <path d="M6 8v8M18 8v8M3.5 10v4M20.5 10v4M6 12h12" {...p} />}
+      {to === "/history" && <><circle cx="12" cy="12" r="8.5" {...p} /><path d="M12 7.5V12l3 2" {...p} /></>}
+    </svg>
+  );
+}
+
 export default function MemberApp() {
   return (
     <div className="mx-auto flex min-h-screen max-w-[480px] flex-col bg-chalk">
@@ -29,11 +41,8 @@ export default function MemberApp() {
       <nav aria-label="App" className="fixed inset-x-0 bottom-0 z-30 mx-auto flex max-w-[480px] border-t border-line bg-white pb-[max(env(safe-area-inset-bottom),10px)]">
         {TABS.map((t) => (
           <NavLink key={t.to} to={t.to} end={t.to === "/"}
-            className={({ isActive }) => `flex min-h-[56px] flex-1 flex-col items-center gap-1 pt-2 text-xs ${isActive ? "font-semibold text-ink" : "text-muted"}`}>
-            {({ isActive }) => (<>
-              <span aria-hidden className="box-border h-[22px] w-[22px] rounded-full" style={{ border: isActive ? "6px solid #22679a" : "2px solid #b7bdb9" }} />
-              {t.label}
-            </>)}
+            className={({ isActive }) => `flex min-h-[56px] flex-1 flex-col items-center gap-0.5 pt-2.5 text-[12px] font-semibold ${isActive ? "text-plate-blue" : "text-muted"}`}>
+            <TabIcon to={t.to} />{t.label}
           </NavLink>
         ))}
       </nav>

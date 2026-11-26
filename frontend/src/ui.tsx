@@ -87,15 +87,15 @@ export function StatusPill({ m }: { m: Pick<Member, "status" | "days_left"> }) {
 }
 
 /** The signature element: a bumper plate whose ring fills with the days left. */
-export function PlateGauge({ status, daysLeft, totalDays, size = 200 }:
-  { status: MemberStatus; daysLeft: number | null; totalDays: number; size?: number }) {
+export function PlateGauge({ status, daysLeft, totalDays, size = 200, className }:
+  { status: MemberStatus; daysLeft: number | null; totalDays: number; size?: number; className?: string }) {
   const C = 2 * Math.PI * 74;
   const left = daysLeft ?? 0;
   const frac = status === "new" ? 0 : Math.max(0, Math.min(1, (left + 1) / Math.max(totalDays, 1)));
   const big = status === "new" ? "0" : String(Math.abs(left));
   const small = status === "new" ? "no plan" : left < 0 ? "days overdue" : left === 1 ? "day left" : "days left";
   return (
-    <svg width={size} height={size} viewBox="0 0 200 200" role="img" aria-label={`${big} ${small}`}>
+    <svg width={size} height={size} viewBox="0 0 200 200" role="img" className={className} aria-label={`${big} ${small}`}>
       <circle cx="100" cy="100" r="92" fill="#0c1f2b" />
       <circle cx="100" cy="100" r="74" fill="none" stroke="#1f4255" strokeWidth="18" />
       <circle cx="100" cy="100" r="74" fill="none" stroke={ST[status].dot} strokeWidth="18" strokeLinecap="round"
@@ -112,10 +112,10 @@ export function PlateGauge({ status, daysLeft, totalDays, size = 200 }:
 export function Segmented<T extends string>({ options, value, onChange, label }:
   { options: { value: T; label: string }[]; value: T; onChange: (v: T) => void; label: string }) {
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap gap-1.5">
+    <div role="group" aria-label={label} className="flex max-w-full gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap">
       {options.map((o) => (
-        <button key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
-          className={`min-h-[34px] rounded-md border px-3 text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
+        <button type="button" key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
+          className={`min-h-[34px] flex-none whitespace-nowrap rounded-md border px-3 text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
           {o.label}
         </button>
       ))}

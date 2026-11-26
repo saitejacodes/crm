@@ -12,6 +12,7 @@ export default function Workouts() {
   const { data: members } = useApi<Member[]>("/api/members");
   const [q, setQ] = useState("");
   const pool = useMemo(() => (members ?? []).filter((m) => m.is_active && m.status !== "new"), [members]);
+  const picked = params.has("member"); // on phones: list first, then the editor on its own screen
   const selId = Number(params.get("member")) || pool[0]?.id || null;
   const sel = members?.find((m) => m.id === selId) ?? null;
   const { data: w } = useApi<Workout>(selId ? `/api/members/${selId}/workout` : null);
@@ -36,15 +37,15 @@ export default function Workouts() {
       <PageTitle>Workout and diet plans</PageTitle>
       {!pool.length ? <Empty>{user?.role === "trainer" ? "No members are assigned to you yet." : "No members with a plan yet."}</Empty> : (
         <div className="flex flex-wrap items-start gap-6">
-          <div className="w-full overflow-hidden rounded-[10px] border border-line bg-white md:w-[300px]">
+          <div className={`w-full overflow-hidden rounded-[10px] border border-line bg-white md:block md:w-[300px] ${picked ? "hidden" : ""}`}>
             <div className="border-b border-[#eceeea] p-3">
               <label htmlFor="wsearch" className="sr-only">Find member</label>
               <input id="wsearch" className="input" placeholder={user?.role === "trainer" ? "Your members" : "Find a member"} value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
-            <div className="max-h-[520px] overflow-y-auto">
+            <div className="md:max-h-[520px] md:overflow-y-auto">
               {list.map((m) => (
                 <button key={m.id} onClick={() => setParams({ member: String(m.id) })} aria-current={m.id === selId}
-                  className={`block w-full border-b border-[#eceeea] px-4 py-2.5 text-left last:border-b-0 ${m.id === selId ? "bg-plate-blue-soft shadow-[inset_3px_0_0_#22679a]" : "hover:bg-[#fafbf9]"}`}>
+                  className={`block w-full border-b border-[#eceeea] px-4 py-2.5 text-left last:border-b-0 ${m.id === selId ? (picked ? "bg-plate-blue-soft shadow-[inset_3px_0_0_#22679a]" : "hover:bg-[#fafbf9] md:bg-plate-blue-soft md:shadow-[inset_3px_0_0_#22679a]") : "hover:bg-[#fafbf9]"}`}>
                   <span className="block font-semibold">{m.name}</span>
                   <span className="block text-[13px] text-muted">{m.code}{m.trainer_name ? `, ${m.trainer_name}` : ""}</span>
                 </button>
@@ -52,7 +53,8 @@ export default function Workouts() {
             </div>
           </div>
           {sel && (
-            <div className="flex min-w-0 flex-1 basis-[420px] flex-col gap-4 rounded-[10px] border border-line bg-white p-6">
+            <div className={`min-w-0 flex-1 basis-[420px] flex-col gap-4 rounded-[10px] border border-line bg-white p-4 sm:p-6 md:flex ${picked ? "flex" : "hidden"}`}>
+              <button onClick={() => setParams({})} className="-mb-1 self-start text-sm font-semibold text-muted md:hidden">All members</button>
               <div>
                 <div className="h-display text-[28px] font-bold">{sel.name}</div>
                 <div className="text-sm text-muted">

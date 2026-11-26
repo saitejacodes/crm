@@ -23,7 +23,7 @@ export default function Attendance() {
       <div className="flex flex-wrap items-start gap-6">
         {canEdit && isToday && (
           <div className="w-full md:w-[400px]">
-            <FindMember autoFocus placeholder="Type name or mobile to check in" onChange={reload} />
+            <FindMember autoFocus placeholder="Name or mobile to check in" onChange={reload} />
             <p className="mt-2 text-[13px] text-muted">Only for members without their phone or fingerprint. Everyone else checks in at the machine or the entrance QR.</p>
           </div>
         )}
