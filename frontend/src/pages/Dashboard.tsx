@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { api, fmtDate, fmtTime, inr, whatsappLink, type Member } from "../api";
 import { useAuth } from "../auth";
 import AddMemberModal from "../components/AddMemberModal";
 import FindMember from "../components/FindMember";
+import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
 import { Button, Empty, Panel, PlateDot, Spinner, statusText, useToast } from "../ui";
 import type { Payment } from "../api";
@@ -11,7 +12,7 @@ import type { Payment } from "../api";
 interface Dash {
   gym_name: string; total_members: number; checkins_today: number; pending_payments: number; new_this_month: number;
   counts: Record<"active" | "expiring" | "expired" | "new", number>;
-  expiring: Member[]; recently_expired: Member[];
+  expiring: Member[]; recently_expired: Member[]; new_joins: Member[];
   revenue_by_month?: { month: string; amount: number }[]; revenue_this_month?: number; revenue_today?: number;
   attendance_14d: { day: string; count: number }[];
   blocked_punches_today: { member_id: number; name: string; code: string; phone: string; at: string }[];
@@ -33,10 +34,10 @@ export function reminderText(m: Member, gym: string) {
 export default function Dashboard() {
   const { user } = useAuth();
   const toast = useToast();
-  const nav = useNavigate();
   const { data, reload } = useApi<Dash>("/api/dashboard");
   const { data: pending, reload: reloadPending } = useApi<Payment[]>("/api/payments?status=pending&limit=50");
   const [adding, setAdding] = useState(false);
+  const [starting, setStarting] = useState<Member | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
 
   async function act(p: Payment, ok: boolean) {
@@ -70,6 +71,20 @@ export default function Dashboard() {
       </div>
 
       <FindMember onChange={() => { reload(); reloadPending(); }} />
+
+      {data.new_joins.length > 0 && (
+        <Panel title="New joins" aside="Filled the form, no plan yet" pad={false}>
+          {data.new_joins.map((m) => (
+            <div key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+              <Link to={`/members/${m.id}`} className="min-w-[160px] flex-1 text-ink hover:text-ink">
+                <span className="block font-semibold">{m.name} <span className="font-normal text-muted">{m.code}</span></span>
+                <span className="block text-sm text-muted">{m.phone} · joined {fmtDate(m.joined_on)}{m.admission_done ? "" : " · no form"}</span>
+              </Link>
+              <Button size="sm" onClick={() => setStarting(m)}>Start plan</Button>
+            </div>
+          ))}
+        </Panel>
+      )}
 
       {data.blocked_punches_today.length > 0 && (
         <div className="rounded-xl border border-[#efc3c9] bg-plate-red-soft px-4 py-3 text-[#a51f30]">
@@ -169,7 +184,9 @@ export default function Dashboard() {
         </div>
       </details>
 
-      {adding && <AddMemberModal onClose={() => setAdding(false)} onAdded={(m) => { setAdding(false); toast(`${m.name} added as ${m.code}.`); nav(`/members/${m.id}`); }} />}
+      {adding && <AddMemberModal onClose={() => { setAdding(false); reload(); }} />}
+      {starting && <RenewModal member={starting} onClose={() => setStarting(null)}
+        onDone={(msg) => { setStarting(null); toast(msg); reload(); }} />}
     </div>
   );
 }

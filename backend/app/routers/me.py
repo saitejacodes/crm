@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session
 from ..auth import require
 from ..db import get_db
 from ..models import Attendance, Member, Membership, Payment, Plan, User
-from ..schemas import AttendanceOut, CheckinIn, MemberOut, MembershipOut, PaymentOut, UpiSubmitIn, WorkoutOut
-from ..serializers import attendance_out, member_out, membership_out, payment_out
+from ..schemas import AdmissionOut, AttendanceOut, CheckinIn, MemberOut, MembershipOut, PaymentOut, UpiSubmitIn, WorkoutOut
+from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..pricing import apply_quote, quote as price_quote
 from ..services import checkin_token_valid, get_gym, require_found, today
 from .attendance import do_checkin
@@ -103,3 +103,8 @@ def checkin(body: CheckinIn, user: User = Depends(require("member")), db: Sessio
 @router.get("/workout", response_model=WorkoutOut)
 def my_workout(user: User = Depends(require("member")), db: Session = Depends(get_db)):
     return workout_out(db, _member(user).id)
+
+
+@router.get("/admission", response_model=AdmissionOut)
+def my_admission(user: User = Depends(require("member"))):
+    return admission_out(_member(user))

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { NavLink, Route, Routes, useNavigate, useSearchParams } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
-import { api, fmtDate, fmtTime, inr, todayISO, type Attendance, type Member, type Membership, type Payment, type Quote, type Workout } from "../api";
+import { api, type Admission, fmtDate, fmtTime, inr, todayISO, type Attendance, type Member, type Membership, type Payment, type Quote, type Workout } from "../api";
 import { useAuth } from "../auth";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, PlateGauge, PlateMark, Spinner, useToast } from "../ui";
 import ChangePassword from "../pages/ChangePassword";
+import AdmissionCard from "../components/AdmissionCard";
 
 const TABS = [
   { to: "/", label: "Home" }, { to: "/checkin", label: "Check in" },
@@ -35,6 +36,7 @@ export default function MemberApp() {
           <Route path="plan" element={<MyPlan />} />
           <Route path="history" element={<History />} />
           <Route path="password" element={<ChangePassword />} />
+          <Route path="details" element={<MyDetails />} />
           <Route path="*" element={<Home />} />
         </Routes>
       </div>
@@ -126,7 +128,10 @@ function Home() {
         </div>
       )}
       {gym?.timings && <p className="text-center text-sm text-muted">Open {gym.timings}{gym.phone ? `. Front desk ${gym.phone}` : ""}</p>}
-      <NavLink to="/password" className="self-center text-sm text-muted">Change password</NavLink>
+      <div className="flex justify-center gap-5 text-sm">
+        <NavLink to="/details" className="text-muted">My details</NavLink>
+        <NavLink to="/password" className="text-muted">Change password</NavLink>
+      </div>
     </div>
   );
 }
@@ -349,6 +354,26 @@ function History() {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+function MyDetails() {
+  const { data: a } = useApi<Admission>("/api/me/admission");
+  return (
+    <div className="flex flex-col gap-4">
+      <NavLink to="/" className="text-sm font-semibold text-muted">Back</NavLink>
+      <h1 className="h-display text-[30px] font-bold leading-tight">My details</h1>
+      {!a ? <Spinner /> : (
+        <div className="rounded-xl border border-line bg-white p-4">
+          <div className="mb-3">
+            <div className="h-display text-[22px] font-semibold">{a.name}</div>
+            <div className="text-sm text-muted">{a.code} · {a.phone}</div>
+          </div>
+          <AdmissionCard a={a} />
+        </div>
+      )}
+      <p className="text-center text-sm text-muted">Something wrong? Ask the front desk to correct it.</p>
     </div>
   );
 }

@@ -4,6 +4,7 @@ import Layout from "./Layout";
 import Attendance from "./pages/Attendance";
 import ChangePassword from "./pages/ChangePassword";
 import Dashboard from "./pages/Dashboard";
+import Join from "./pages/Join";
 import Kiosk from "./pages/Kiosk";
 import Login from "./pages/Login";
 import Machine from "./pages/Machine";
@@ -20,6 +21,8 @@ import MemberApp from "./member/MemberApp";
 export default function App() {
   const { user, loading } = useAuth();
   const loc = useLocation();
+  // the admission form opens from a QR on the new member's own phone: no login needed
+  if (loc.pathname === "/join") return <Join />;
   if (loading) return <p className="p-8 text-muted" role="status">Loading…</p>;
   if (!user) {
     return (

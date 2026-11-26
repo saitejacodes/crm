@@ -8,7 +8,7 @@ from .auth import hash_password
 from .config import settings
 from .db import Base, SessionLocal, engine
 from .models import Plan, User
-from .routers import attendance, auth, dashboard, devices, me, members, offers, payments, plans
+from .routers import attendance, auth, dashboard, devices, join, me, members, offers, payments, plans
 from .services import get_gym
 
 DEFAULT_PLANS = [
@@ -39,7 +39,7 @@ app.add_middleware(
     CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
     allow_methods=["*"], allow_headers=["*"],
 )
-for r in (auth, plans, members, payments, attendance, dashboard, me, offers, devices):
+for r in (auth, plans, join, members, payments, attendance, dashboard, me, offers, devices):
     app.include_router(r.router)
 app.include_router(devices.iclock)
 

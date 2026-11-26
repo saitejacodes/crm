@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, fmtDate, inr, todayISO, whatsappLink, type Attendance, type Member, type Membership, type Payment, type User, type Workout } from "../api";
+import { api, fmtDate, inr, todayISO, whatsappLink, type Admission, type Attendance, type Member, type Membership, type Payment, type User, type Workout } from "../api";
 import { useAuth } from "../auth";
+import AdmissionCard from "../components/AdmissionCard";
 import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useToast } from "../ui";
@@ -17,6 +18,7 @@ export default function MemberDetail() {
   const { data: payments, reload: reloadPay } = useApi<Payment[]>(staff ? `/api/members/${id}/payments` : null);
   const { data: visits, reload: reloadVisits } = useApi<Attendance[]>(`/api/members/${id}/attendance`);
   const { data: workout } = useApi<Workout>(`/api/members/${id}/workout`);
+  const { data: admission } = useApi<Admission>(`/api/members/${id}/admission`);
   const { data: gym } = useApi<{ gym_name: string }>("/api/public/gym");
   const [renew, setRenew] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -72,6 +74,10 @@ export default function MemberDetail() {
               ))}
             </dl>
             {m.notes && <p className="mt-4 rounded-md bg-chalk px-3 py-2 text-sm">{m.notes}</p>}
+          </Panel>
+
+          <Panel title="Admission form">
+            {admission ? <AdmissionCard a={admission} /> : <Spinner />}
           </Panel>
 
           {staff && (

@@ -9,7 +9,7 @@ export interface Member {
   id: number; user_id: number; code: string; name: string; phone: string; email: string | null;
   gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null;
   joined_on: string; trainer_id: number | null; trainer_name: string | null; notes: string | null;
-  is_active: boolean; device_enabled: boolean | null; has_fingerprint: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
+  is_active: boolean; device_enabled: boolean | null; has_fingerprint: boolean; admission_done: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
 }
 export interface Plan { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
 export interface Membership { id: number; plan_id: number; plan_name: string; start_date: string | null; end_date: string | null; amount: number; list_price: number | null; discount: number; discount_note: string | null; status: string; created_at: string | null }
@@ -29,6 +29,12 @@ export interface Device { id: number; serial: string; name: string; is_active: b
 export interface Punch { id: number; pin: string; member_id: number | null; member_name: string | null; member_code: string | null; punched_at: string; result: "ok" | "expired" | "unknown" | "disabled" }
 export interface Attendance { id: number; member_id: number; member_name: string; member_code: string; day: string; check_in_at: string; method: string }
 export interface Workout { member_id: number; workout: string; diet: string; trainer_id: number | null; trainer_name: string | null; updated_at: string | null }
+export interface Admission {
+  member_id: number; code: string; name: string; phone: string; guardian_name: string | null; dob: string | null;
+  qualification: string | null; purpose: string | null; preferred_timings: string | null; address: string | null;
+  gender: string | null; height_cm: number | null; weight_kg: number | null; photo: string | null; signature: string | null;
+  joined_on: string; terms_accepted_at: string | null;
+}
 export interface GymSettings { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number }
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
@@ -57,6 +63,12 @@ function errorText(body: unknown): string {
 }
 
 export const IS_DEMO = import.meta.env.VITE_DEMO === "1";
+
+/** Link inside the "new member" QR. The demo build uses hash routes. */
+export const joinUrl = (token: string) => {
+  const t = encodeURIComponent(token);
+  return IS_DEMO ? `${location.origin}${location.pathname}#/join?t=${t}` : `${location.origin}/join?t=${t}`;
+};
 
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
   if (IS_DEMO) {
@@ -116,4 +128,12 @@ export const todayISO = () => {
 
 export function whatsappLink(phone: string, text: string) {
   return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
+}
+
+export function ageFrom(dob: string | null | undefined): number | null {
+  if (!dob) return null;
+  const b = new Date(dob + "T00:00:00"), n = new Date();
+  let a = n.getFullYear() - b.getFullYear();
+  if (n.getMonth() < b.getMonth() || (n.getMonth() === b.getMonth() && n.getDate() < b.getDate())) a--;
+  return Number.isFinite(a) ? a : null;
 }

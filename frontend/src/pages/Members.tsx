@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { fmtDate, type Member } from "../api";
 import { useAuth } from "../auth";
 import AddMemberModal from "../components/AddMemberModal";
@@ -11,7 +11,6 @@ type F = "all" | "active" | "expiring" | "expired" | "new" | "inactive";
 export default function Members() {
   const { user } = useAuth();
   const toast = useToast();
-  const nav = useNavigate();
   const { data, reload } = useApi<Member[]>("/api/members");
   const [q, setQ] = useState("");
   const [f, setF] = useState<F>("all");
@@ -80,7 +79,7 @@ export default function Members() {
           {!rows.length && <Empty>{data.length ? "No members match. Clear the search or tap All." : "No members yet. Add your first member to get started."}</Empty>}
         </div>
       )}
-      {adding && <AddMemberModal onClose={() => setAdding(false)} onAdded={(m) => { setAdding(false); reload(); toast(`${m.name} added as ${m.code}.`); nav(`/members/${m.id}`); }} />}
+      {adding && <AddMemberModal onClose={() => { setAdding(false); reload(); }} />}
     </div>
   );
 }

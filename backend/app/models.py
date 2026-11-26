@@ -38,6 +38,16 @@ class Member(Base):
     joined_on: Mapped[date] = mapped_column(Date)
     trainer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # admission form (filled by the member on their phone after scanning the join QR)
+    guardian_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    qualification: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    purpose: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    preferred_timings: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    height_cm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weight_kg: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    photo: Mapped[str | None] = mapped_column(Text, nullable=True)  # small JPEG data URL, optional
+    signature: Mapped[str | None] = mapped_column(Text, nullable=True)  # PNG data URL drawn by finger
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # is the member currently allowed on the fingerprint machine(s)? None = never pushed
     device_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 

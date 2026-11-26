@@ -6,12 +6,12 @@ from ..auth import STAFF, STAFF_TRAINER, hash_password, require
 from ..db import get_db
 from ..models import Attendance, Member, Membership, Payment, Plan, User, WorkoutPlan
 from ..schemas import (
-    AttendanceOut, DeskPaymentIn, MemberCreate, MemberOut, MembershipOut, MemberUpdate,
+    AdmissionOut, AttendanceOut, DeskPaymentIn, MemberCreate, MemberOut, MembershipOut, MemberUpdate,
     PaymentOut, WorkoutIn, WorkoutOut,
 )
 from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
-from ..serializers import attendance_out, member_out, membership_out, payment_out
+from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..services import get_gym, mark_verified, next_member_code, now_local, require_found, today
 
 router = APIRouter(prefix="/api/members", tags=["members"])
@@ -118,6 +118,11 @@ def create_member(body: MemberCreate, staff: User = Depends(require(*STAFF)), db
 @router.get("/{member_id}", response_model=MemberOut)
 def get_member(member_id: int, user: User = Depends(require(*STAFF_TRAINER)), db: Session = Depends(get_db)):
     return member_out(_get_member(db, member_id, user), get_gym(db).expiry_alert_days)
+
+
+@router.get("/{member_id}/admission", response_model=AdmissionOut)
+def get_admission(member_id: int, user: User = Depends(require(*STAFF_TRAINER)), db: Session = Depends(get_db)):
+    return admission_out(_get_member(db, member_id, user))
 
 
 @router.patch("/{member_id}", response_model=MemberOut)

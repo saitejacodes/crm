@@ -41,6 +41,7 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
     )
     checkins_today = db.scalar(select(func.count()).select_from(Attendance).where(Attendance.day == t)) or 0
     pending_payments = db.scalar(select(func.count()).select_from(Payment).where(Payment.status == "pending")) or 0
+    paying = set(db.scalars(select(Payment.member_id).where(Payment.status == "pending")))
 
     data = {
         "gym_name": gym.gym_name,
@@ -51,6 +52,9 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         "expiring": [o.model_dump(mode="json") for o in expiring[:50]],
         "recently_expired": [o.model_dump(mode="json") for o in recently_expired[:50]],
         "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t)),
+        # joined (usually via the QR form), no plan yet and no UPI payment waiting; newest first
+        "new_joins": [o.model_dump(mode="json") for o in sorted(
+            (o for o in outs if o.status == "new" and o.id not in paying), key=lambda o: (o.joined_on, o.id), reverse=True)[:20]],
     }
 
     if user.role == "owner":  # money numbers for the owner only

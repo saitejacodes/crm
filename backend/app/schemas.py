@@ -140,6 +140,7 @@ class MemberOut(BaseModel):
     is_active: bool
     device_enabled: bool | None = None
     has_fingerprint: bool = False
+    admission_done: bool = False
     status: str
     end_date: date | None
     days_left: int | None
@@ -316,3 +317,63 @@ class DeviceOut(BaseModel):
 
 
 TokenOut.model_rebuild()
+
+
+# ---------- admission form (public, opened from the join QR) ----------
+DATA_IMAGE = r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+
+
+class JoinIn(BaseModel):
+    token: str
+    name: str = Field(min_length=2, max_length=120)
+    guardian_name: str = Field(min_length=2, max_length=120)
+    dob: date
+    qualification: str = Field(min_length=1, max_length=120)
+    purpose: str = Field(min_length=1, max_length=200)
+    preferred_timings: str = Field(min_length=1, max_length=60)
+    address: str = Field(min_length=5, max_length=300)
+    phone: str = Field(pattern=PHONE)
+    gender: Literal["male", "female"]
+    height_cm: int = Field(ge=80, le=250)
+    weight_kg: int = Field(ge=20, le=250)
+    photo: str | None = Field(default=None, max_length=400_000, pattern=DATA_IMAGE)
+    signature: str = Field(min_length=100, max_length=200_000, pattern=DATA_IMAGE)
+    agree: bool
+
+    _p = field_validator("phone", mode="before")(_clean_phone)
+
+    @field_validator("name", "guardian_name", "qualification", "purpose", "preferred_timings", "address")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        v = " ".join(v.split())
+        if not v:
+            raise ValueError("this is required")
+        return v
+
+    @field_validator("dob")
+    @classmethod
+    def _dob(cls, v: date) -> date:
+        age = (date.today() - v).days // 365
+        if not 8 <= age <= 100:
+            raise ValueError("check the date of birth")
+        return v
+
+
+class AdmissionOut(BaseModel):
+    member_id: int
+    code: str
+    name: str
+    phone: str
+    guardian_name: str | None
+    dob: date | None
+    qualification: str | None
+    purpose: str | None
+    preferred_timings: str | None
+    address: str | None
+    gender: str | None
+    height_cm: int | None
+    weight_kg: int | None
+    photo: str | None
+    signature: str | None
+    joined_on: date
+    terms_accepted_at: datetime | None

@@ -115,6 +115,24 @@ def checkin_token_valid(secret: str, token: str) -> bool:
     return any(hmac.compare_digest(token, checkin_token(secret, t - k * w)) for k in (0, 1))
 
 
+# ---- join link shown as a QR when the owner adds a member; valid for 30 minutes ----
+JOIN_TTL_SECONDS = 30 * 60
+
+
+def join_token(secret: str, now: float | None = None) -> tuple[str, int]:
+    exp = int((now if now is not None else time.time()) + JOIN_TTL_SECONDS)
+    sig = hmac.new(secret.encode(), f"join:{exp}".encode(), hashlib.sha256).hexdigest()[:20]
+    return f"{exp}.{sig}", exp
+
+
+def join_token_valid(secret: str, token: str) -> bool:
+    exp_s, _, sig = token.partition(".")
+    if not exp_s.isdigit() or int(exp_s) < time.time():
+        return False
+    good = hmac.new(secret.encode(), f"join:{exp_s}".encode(), hashlib.sha256).hexdigest()[:20]
+    return hmac.compare_digest(sig, good)
+
+
 def require_found(obj, what: str = "Item"):
     if obj is None:
         raise HTTPException(404, f"{what} not found")

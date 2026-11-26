@@ -1,5 +1,5 @@
 from .models import Attendance, Member, Membership, Payment, User
-from .schemas import AttendanceOut, MemberOut, MembershipOut, PaymentOut, UserOut
+from .schemas import AdmissionOut, AttendanceOut, MemberOut, MembershipOut, PaymentOut, UserOut
 from .services import member_status
 
 
@@ -18,7 +18,16 @@ def member_out(m: Member, alert_days: int = 7) -> MemberOut:
         emergency_contact=m.emergency_contact, joined_on=m.joined_on, trainer_id=m.trainer_id,
         trainer_name=m.trainer.name if m.trainer else None, notes=m.notes,
         is_active=m.user.is_active, device_enabled=m.device_enabled,
-        has_fingerprint=bool(m.templates), **st,
+        has_fingerprint=bool(m.templates), admission_done=m.terms_accepted_at is not None, **st,
+    )
+
+
+def admission_out(m: Member) -> AdmissionOut:
+    return AdmissionOut(
+        member_id=m.id, code=m.code, name=m.user.name, phone=m.user.phone, guardian_name=m.guardian_name,
+        dob=m.dob, qualification=m.qualification, purpose=m.purpose, preferred_timings=m.preferred_timings,
+        address=m.address, gender=m.gender, height_cm=m.height_cm, weight_kg=m.weight_kg, photo=m.photo,
+        signature=m.signature, joined_on=m.joined_on, terms_accepted_at=m.terms_accepted_at,
     )
 
 
