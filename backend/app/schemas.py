@@ -418,7 +418,8 @@ class JoinIn(BaseModel):
     @field_validator("dob")
     @classmethod
     def _dob(cls, v: date) -> date:
-        age = (date.today() - v).days // 365
+        from .services import today_local  # gym date, not the server's
+        age = (today_local() - v).days // 365
         if not 8 <= age <= 100:
             raise ValueError("check the date of birth")
         return v

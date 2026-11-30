@@ -14,7 +14,7 @@ export default function Login() {
   const { login } = useAuth();
   const nav = useNavigate();
   const [params] = useSearchParams();
-  const { data: gym } = useApi<{ gym_name: string; phone: string; address: string; timings: string }>("/api/public/gym");
+  const { data: gym } = useApi<{ gym_name: string; phone: string; address: string; timings: string; member_app?: boolean }>("/api/public/gym");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
@@ -61,7 +61,7 @@ export default function Login() {
                 onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(-10))} placeholder="10-digit number" required />
             </span>
           </Field>
-          <Field label="Password" hint="New members: your first password is your mobile number.">
+          <Field label="Password" hint={gym?.member_app ? "New members: your first password is your mobile number." : undefined}>
             <span className="relative block">
               <input className="input !pr-16" type={show ? "text" : "password"} autoComplete="current-password" value={password}
                 onChange={(e) => setPassword(e.target.value)} required />

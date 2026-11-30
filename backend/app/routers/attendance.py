@@ -11,7 +11,7 @@ from ..db import get_db
 from ..models import Attendance, Member, Membership, User
 from ..schemas import AttendanceOut
 from ..serializers import attendance_out
-from ..services import checkin_token, get_gym, member_status, now_local, require_found, today
+from ..services import checkin_token, get_gym, member_status, now_utc, require_found, today_local
 
 router = APIRouter(prefix="/api/attendance", tags=["attendance"])
 
@@ -23,11 +23,11 @@ def do_checkin(db: Session, member: Member, method: str) -> tuple[Attendance, bo
     st = member_status(member)
     if st["status"] in ("expired", "new"):
         raise HTTPException(402, "Membership expired. Please renew to check in.")
-    t = today()
+    t = today_local()
     existing = db.scalar(select(Attendance).where(Attendance.member_id == member.id, Attendance.day == t))
     if existing:
         return existing, False
-    a = Attendance(member_id=member.id, day=t, check_in_at=now_local(), method=method)
+    a = Attendance(member_id=member.id, day=t, check_in_at=now_utc(), method=method)
     a.member = member
     db.add(a)
     try:
@@ -41,7 +41,7 @@ def do_checkin(db: Session, member: Member, method: str) -> tuple[Attendance, bo
 @router.get("", response_model=list[AttendanceOut])
 def list_attendance(day: date | None = None, _: User = Depends(require(*STAFF_TRAINER)),
                     db: Session = Depends(get_db)):
-    d = day or today()
+    d = day or today_local()
     q = (select(Attendance).options(selectinload(Attendance.member).selectinload(Member.user))
          .where(Attendance.day == d).order_by(Attendance.check_in_at.desc()))
     return [attendance_out(a) for a in db.scalars(q)]

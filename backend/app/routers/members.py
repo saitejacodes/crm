@@ -12,7 +12,7 @@ from ..schemas import (
 from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
-from ..services import add_member, get_gym, mark_verified, now_local, require_found, today
+from ..services import add_member, get_gym, mark_verified, now_utc, require_found, today_local
 
 router = APIRouter(prefix="/api/members", tags=["members"])
 
@@ -51,7 +51,7 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
             raise HTTPException(403, "Only the owner can give a custom discount. Use an offer instead.")
         q = manual_quote(plan, body.amount, body.discount_reason)
     else:
-        q = quote(db, plan, member, today(), body.code)
+        q = quote(db, plan, member, today_local(), body.code)
     amount = q.price
     ms = Membership(member_id=member.id, plan_id=plan.id, status="pending")
     apply_quote(ms, q)
@@ -106,7 +106,7 @@ def create_member(body: MemberCreate, staff: User = Depends(require(*STAFF)), db
     db.flush()
     m = Member(user_id=u.id, gender=body.gender, dob=body.dob,
                address=body.address, emergency_contact=body.emergency_contact,
-               joined_on=body.joined_on or today(), trainer_id=body.trainer_id, notes=body.notes)
+               joined_on=body.joined_on or today_local(), trainer_id=body.trainer_id, notes=body.notes)
     m.user = u
     add_member(db, m)
     if body.plan_id:
@@ -209,7 +209,7 @@ def put_workout(member_id: int, body: WorkoutIn, user: User = Depends(require(*S
         db.add(w)
     w.workout, w.diet = body.workout, body.diet
     w.trainer_id = user.id
-    w.updated_at = now_local()
+    w.updated_at = now_utc()
     db.commit()
     return workout_out(db, member_id)
 

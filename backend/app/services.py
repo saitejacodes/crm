@@ -3,38 +3,109 @@ import hashlib
 import hmac
 import secrets
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import GymSettings, Member, Membership, Payment
+from .models import Counter, GymSettings, Member, Membership, Payment, now_utc
+
+# ---- time: store UTC (models.now_utc), think in gym time (Asia/Kolkata) ----
 
 
-def now_local() -> datetime:
-    return datetime.now(settings.tz).replace(tzinfo=None)
+def to_local(at: datetime) -> datetime:
+    """A stored UTC moment as gym wall-clock time."""
+    return at.astimezone(settings.tz)
 
 
-def today() -> date:
-    return now_local().date()
+def today_local() -> date:
+    return now_utc().astimezone(settings.tz).date()
+
+
+def local_day_bounds(d: date, days: int = 1) -> tuple[datetime, datetime]:
+    """UTC [start, end) of the gym-local day `d` (or `days` days from it): 30 Nov IST = 29 Nov 18:30 to 30 Nov 18:30 UTC."""
+    start = datetime.combine(d, dtime.min, tzinfo=settings.tz)
+    end = datetime.combine(d + timedelta(days=days), dtime.min, tzinfo=settings.tz)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+
+def local_range_bounds(start: date, end: date) -> tuple[datetime, datetime]:
+    """UTC [start, end) covering gym-local dates start..end inclusive."""
+    return local_day_bounds(start)[0], local_day_bounds(end)[1]
+
+
+class GymNotSetUp(HTTPException):
+    def __init__(self):
+        super().__init__(503, "The gym is not set up yet. Run: python -m app.manage init")
 
 
 def get_gym(db: Session) -> GymSettings:
+    """Read only. The row is created once by `python -m app.manage init`."""
+    gym = db.scalar(select(GymSettings).limit(1))
+    if gym is None:
+        raise GymNotSetUp()
+    return gym
+
+
+def ensure_gym(db: Session) -> GymSettings:
+    """Used by `manage init` only."""
     gym = db.scalar(select(GymSettings).limit(1))
     if gym is None:
         gym = GymSettings(checkin_secret=secrets.token_hex(32), gym_name=settings.gym_name,
                           phone=settings.gym_phone, address=settings.gym_address, timings=settings.gym_timings,
-                          upi_payee_name=settings.gym_name)
+                          upi_payee_name=settings.gym_name, expiry_alert_days=7, upi_id="")
         db.add(gym)
-        db.commit()
+        db.flush()
     return gym
+
+
+# ---- gap-free counters ----
+
+def next_number(db: Session, name: str, start_after=lambda db: 0) -> int:
+    """Next value of a named sequence, inside the caller's transaction.
+    `UPDATE ... RETURNING` takes a row lock (Postgres) or the write lock (SQLite), so two requests at the
+    same moment wait for each other instead of reading the same value. If the caller's transaction rolls
+    back, the number is given back too, so the sequence has no gaps. The first use of a name starts it at
+    `start_after(db)` (so existing numbers are never reused)."""
+    bump = update(Counter).where(Counter.name == name).values(value=Counter.value + 1).returning(Counter.value)
+    v = db.execute(bump).scalar()
+    if v is not None:
+        return v
+    try:
+        with db.begin_nested():
+            db.execute(insert(Counter).values(name=name, value=start_after(db)))
+    except IntegrityError:
+        pass  # someone else created it at the same moment; fine
+    return db.execute(bump).scalar_one()
+
+
+def financial_year(d: date) -> int:
+    """Indian financial year (April to March), named by the year it starts in: 15 Jan 2027 -> 2026."""
+    return d.year if d.month >= 4 else d.year - 1
+
+
+def _receipts_before(db: Session) -> int:
+    # receipts from before the counter existed used the payment id; start above them so none repeats
+    return int(db.scalar(select(func.max(Payment.id)).where(Payment.receipt_no.is_not(None))) or 0)
+
+
+def next_receipt_no(db: Session, on: date | None = None) -> str:
+    """R{yy}{mm}-{00001}: the number runs on through the financial year and restarts each April."""
+    on = on or today_local()
+    n = next_number(db, f"receipt:FY{financial_year(on)}", _receipts_before)
+    return f"R{on:%y%m}-{n:05d}"
+
+
+def _members_before(db: Session) -> int:
+    return int(db.scalar(select(func.max(Member.id))) or 0)
 
 
 def current_membership(member: Member, on: date | None = None) -> Membership | None:
     """The active membership covering `on`, else the latest active one."""
-    on = on or today()
+    on = on or today_local()
     active = [m for m in member.memberships if m.status == "active" and m.end_date]
     covering = [m for m in active if m.start_date <= on <= m.end_date]
     if covering:
@@ -44,7 +115,7 @@ def current_membership(member: Member, on: date | None = None) -> Membership | N
 
 def member_status(member: Member, alert_days: int = 7) -> dict:
     """Returns status: active | expiring | expired | new (never paid)."""
-    t = today()
+    t = today_local()
     m = current_membership(member, t)
     if m is None:
         return {"status": "new", "end_date": None, "days_left": None, "plan": None}
@@ -74,7 +145,7 @@ def activate_membership(db: Session, ms: Membership) -> None:
             Membership.member_id == ms.member_id, Membership.status == "active"
         )
     )
-    start = today()
+    start = today_local()
     if latest_end and latest_end >= start:
         start = latest_end + timedelta(days=1)
     ms.start_date = start
@@ -82,17 +153,12 @@ def activate_membership(db: Session, ms: Membership) -> None:
     ms.status = "active"
 
 
-def receipt_no_for(payment: Payment) -> str:
-    """Built from the payment's own id, so two desks confirming at the same moment never collide."""
-    return f"R{today():%y%m}-{payment.id:05d}"
-
-
 def add_member(db: Session, member: Member) -> Member:
-    """Insert, then derive the code from the database id (unique by construction, no race)."""
+    """Insert, then give the next member code (M0001...) from the counter. Existing codes never change."""
     member.code = f"tmp-{secrets.token_hex(6)}"
     db.add(member)
     db.flush()
-    member.code = f"M{member.id:04d}"
+    member.code = f"M{next_number(db, 'member_code', _members_before):04d}"
     return member
 
 
@@ -105,8 +171,8 @@ def is_default_password(user) -> bool:
 def mark_verified(db: Session, payment: Payment, by_user_id: int) -> None:
     payment.status = "verified"
     payment.verified_by = by_user_id
-    payment.verified_at = now_local()
-    payment.receipt_no = receipt_no_for(payment)
+    payment.verified_at = now_utc()
+    payment.receipt_no = next_receipt_no(db)
     if payment.membership is not None:
         activate_membership(db, payment.membership)
 

@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import date, datetime, time, timedelta
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -13,7 +13,7 @@ from ..models import Member, Membership, Payment, User
 from ..schemas import PaymentOut, RejectIn
 from ..device import sync_member
 from ..serializers import payment_out
-from ..services import mark_verified, now_local, require_found
+from ..services import local_day_bounds, mark_verified, now_utc, require_found, to_local
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
@@ -27,10 +27,11 @@ def _query(status: str | None, start: date | None, end: date | None):
     q = select(Payment).options(*LOAD).order_by(Payment.id.desc())
     if status:
         q = q.where(Payment.status == status)
+    # dates are gym-local days; the stored moments are UTC
     if start:
-        q = q.where(Payment.created_at >= datetime.combine(start, time.min))
+        q = q.where(Payment.created_at >= local_day_bounds(start)[0])
     if end:
-        q = q.where(Payment.created_at < datetime.combine(end + timedelta(days=1), time.min))
+        q = q.where(Payment.created_at < local_day_bounds(end)[1])
     return q
 
 
@@ -67,11 +68,16 @@ def reject(payment_id: int, body: RejectIn, staff: User = Depends(require(*STAFF
     p.status = "rejected"
     p.note = body.note or "Payment not received"
     p.verified_by = staff.id
-    p.verified_at = now_local()
+    p.verified_at = now_utc()
     if p.membership and p.membership.status == "pending":
         p.membership.status = "cancelled"
     db.commit()
     return payment_out(p)
+
+
+def _when(at) -> str:
+    """Gym-local date and time, e.g. 30-11-2026 18:05."""
+    return to_local(at).strftime("%d-%m-%Y %H:%M") if at else ""
 
 
 @router.get("/export.csv")
@@ -84,7 +90,7 @@ def export_csv(status: str | None = "verified", start: date | None = None, end: 
     for p in db.scalars(_query(status, start, end)):
         o = payment_out(p)
         w.writerow([_cell(x) for x in (
-            o.receipt_no, str(o.verified_at or o.created_at or "")[:16], o.member_code, o.member_name, o.plan_name,
+            o.receipt_no, _when(o.verified_at or o.created_at), o.member_code, o.member_name, o.plan_name,
             o.list_price if o.list_price is not None else o.amount, o.discount, o.discount_note, o.amount,
             o.method, o.utr, o.status)])
     buf.seek(0)

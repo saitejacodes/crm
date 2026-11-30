@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, fmtDate, fmtTime, inr, whatsappLink, type Member } from "../api";
+import { api, fmtDate, fmtTime, GYM_TZ, gymHour, inr, whatsappLink, type Member } from "../api";
 import { useAuth } from "../auth";
 import AddMemberModal from "../components/AddMemberModal";
 import FindMember from "../components/FindMember";
@@ -20,7 +20,7 @@ interface Dash {
 }
 
 function greeting() {
-  const h = new Date().getHours();
+  const h = gymHour();
   return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening";
 }
 
@@ -64,7 +64,7 @@ export default function Dashboard() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="text-sm text-muted">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}</div>
+          <div className="text-sm text-muted">{new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", timeZone: GYM_TZ })}</div>
           <h1 className="h-display text-[34px] font-bold leading-[1.05] sm:text-[40px]">{greeting()}, {user?.name.split(" ")[0]}</h1>
         </div>
         <Button onClick={() => setAdding(true)} className="max-sm:w-full">+ Add new member</Button>

@@ -1,15 +1,16 @@
-from datetime import date, datetime, time, timedelta
+from datetime import date, timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..auth import STAFF, current_user, require
+from ..config import settings
 from ..db import get_db
 from ..models import Attendance, Member, Membership, Offer, Payment, Punch, User
 from ..schemas import GymSettingsIn, GymSettingsOut
 from ..serializers import member_out
-from ..services import get_gym, today
+from ..services import get_gym, local_day_bounds, today_local
 
 router = APIRouter(prefix="/api", tags=["dashboard & settings"])
 
@@ -23,7 +24,7 @@ def _month_start(d: date, back: int = 0) -> date:
 @router.get("/dashboard")
 def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     gym = get_gym(db)
-    t = today()
+    t = today_local()
     members = db.scalars(
         select(Member).join(Member.user).where(User.is_active.is_(True)).options(
             selectinload(Member.user), selectinload(Member.trainer),
@@ -65,16 +66,16 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
             total = db.scalar(
                 select(func.coalesce(func.sum(Payment.amount), 0)).where(
                     Payment.status == "verified",
-                    Payment.verified_at >= datetime.combine(s, time.min),
-                    Payment.verified_at < datetime.combine(e, time.min),
+                    Payment.verified_at >= local_day_bounds(s)[0],
+                    Payment.verified_at < local_day_bounds(e)[0],
                 )
             )
             revenue.append({"month": s.strftime("%b %Y"), "amount": int(total or 0)})
         today_rev = db.scalar(
             select(func.coalesce(func.sum(Payment.amount), 0)).where(
                 Payment.status == "verified",
-                Payment.verified_at >= datetime.combine(t, time.min),
-                Payment.verified_at < datetime.combine(t + timedelta(days=1), time.min),
+                Payment.verified_at >= local_day_bounds(t)[0],
+                Payment.verified_at < local_day_bounds(t)[1],
             )
         )
         data["revenue_by_month"] = revenue
@@ -84,7 +85,7 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
     # fingerprint punches today from people whose plan has ended
     blocked = db.scalars(
         select(Punch).where(Punch.result.in_(("expired", "disabled")),
-                            Punch.punched_at >= datetime.combine(t, time.min)).order_by(Punch.punched_at.desc())
+                            Punch.punched_at >= local_day_bounds(t)[0]).order_by(Punch.punched_at.desc())
     ).all()
     seen, blocked_out = set(), []
     for p in blocked:
@@ -130,4 +131,5 @@ def write_settings(body: GymSettingsIn, _: User = Depends(require("owner")), db:
 @router.get("/public/gym")
 def public_gym(db: Session = Depends(get_db)):
     gym = get_gym(db)
-    return {"gym_name": gym.gym_name, "phone": gym.phone, "address": gym.address, "timings": gym.timings}
+    return {"gym_name": gym.gym_name, "phone": gym.phone, "address": gym.address, "timings": gym.timings,
+            "member_app": settings.member_app_enabled}

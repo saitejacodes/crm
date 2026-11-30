@@ -118,13 +118,19 @@ export async function downloadFile(path: string, filename: string) {
 }
 
 export const inr = (n: number) => "₹" + n.toLocaleString("en-IN");
+/** Everything is shown in gym time, even on a phone set to another time zone.
+ *  The API sends moments as UTC with an offset, and plain dates (plan start/end) as YYYY-MM-DD. */
+export const GYM_TZ = "Asia/Kolkata";
 export const fmtDate = (d: string | null | undefined) =>
-  d ? new Date(d.length === 10 ? d + "T00:00:00" : d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "—";
-export const fmtTime = (d: string) => new Date(d).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" });
-export const todayISO = () => {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-};
+  !d ? "—" : d.length === 10
+    // a plain calendar date: no time zone to convert
+    ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
+    : new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: GYM_TZ });
+export const fmtTime = (d: string) => new Date(d).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: GYM_TZ });
+/** Today's date at the gym, YYYY-MM-DD. */
+export const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: GYM_TZ }).format(new Date());
+/** The hour (0-23) at the gym right now. */
+export const gymHour = () => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: GYM_TZ }).format(new Date()));
 
 export function whatsappLink(phone: string, text: string) {
   return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;

@@ -20,14 +20,20 @@ interface DB {
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
-const KEY = "sv_gym_demo_db_v3";
+const KEY = "sv_gym_demo_db_v4";  // v4: times carry the +05:30 offset
 const pad = (n: number) => String(n).padStart(2, "0");
 const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const today = () => iso(new Date());
+/** Gym wall-clock (IST) for a moment, read with the UTC getters. */
+const gymClock = (ms = Date.now()) => new Date(ms + 330 * 60000);
+const gymISO = (g: Date) => `${g.getUTCFullYear()}-${pad(g.getUTCMonth() + 1)}-${pad(g.getUTCDate())}`;
+const today = () => gymISO(gymClock());
 const addDays = (s: string, n: number) => { const [y, m, d] = s.split("-").map(Number); return iso(new Date(y, m - 1, d + n)); };
-const diff = (s: string) => { const [y, m, d] = s.split("-").map(Number); const t = new Date(); return Math.round((new Date(y, m - 1, d).getTime() - new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime()) / 86400000); };
-const stamp = (day: string, h: number, mi: number) => `${day}T${pad(h)}:${pad(mi)}:00`;
-const nowStamp = () => { const d = new Date(); return `${iso(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const diff = (s: string) => { const [y, m, d] = s.split("-").map(Number); const [ty, tm, td] = today().split("-").map(Number); return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(ty, tm - 1, td)) / 86400000); };
+const stamp = (day: string, h: number, mi: number) => `${day}T${pad(h)}:${pad(mi)}:00+05:30`;
+const atStamp = (ms: number) => { const g = gymClock(ms); return `${gymISO(g)}T${pad(g.getUTCHours())}:${pad(g.getUTCMinutes())}:${pad(g.getUTCSeconds())}+05:30`; };
+const nowStamp = () => atStamp(Date.now());
+/** Mirrors MEMBER_APP_ENABLED on the server: the member app is off in this phase. */
+export const MEMBER_APP = false;
 const fail = (status: number, msg: string): never => { throw new ApiError(status, msg); };
 
 /* ---------------- seed ---------------- */
@@ -96,8 +102,7 @@ function seed(): DB {
     const p = plan(pn), q = quote(db, p, m, null);
     const ms: MS = { id: id(), member_id: m.id, plan_id: p.id, start_date: null, end_date: null, amount: q.price, list_price: p.price, discount: q.discount, offer_id: q.offer_id, discount_note: q.offer_name, status: "pending", created_at: nowStamp() };
     db.ms.push(ms);
-    const d = new Date(Date.now() - mins * 60000);
-    db.pays.push({ id: id(), member_id: m.id, membership_id: ms.id, amount: q.price, method: "upi", utr, status: "pending", note: null, receipt_no: null, created_at: `${iso(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}:00`, verified_at: null });
+    db.pays.push({ id: id(), member_id: m.id, membership_id: ms.id, amount: q.price, method: "upi", utr, status: "pending", note: null, receipt_no: null, created_at: atStamp(Date.now() - mins * 60000), verified_at: null });
   };
   pend(mem("Deepika Iyer"), "Monthly", "431298765012", 40);
   pend(vik, "Quarterly", "431277001245", 95);
@@ -158,7 +163,7 @@ function join(b: Body) {
   if (!(w >= 20 && w <= 250)) fail(422, "weight kg: enter weight in kg");
   if (!String(b.signature ?? "").startsWith("data:image/")) fail(422, "signature: please sign");
   if (!b.agree) fail(400, "Please accept the terms and conditions");
-  if (db.users.some((x) => x.phone === ph)) fail(409, "This mobile number is already a member. Log in with it instead.");
+  if (db.users.some((x) => x.phone === ph)) fail(409, "This mobile number is already a member. Please ask at the reception.");
   const nu: U = { id: nid(), name, phone: ph, email: null, pw: ph, role: "member", is_active: true };
   db.users.push(nu);
   const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
@@ -293,11 +298,12 @@ export async function demoApi(method: string, url: string, body: Body | undefine
 function route(method: string, s: string[], q: URLSearchParams, b: Body, token: string | null): unknown {
   const [a, b1, b2] = s;
   const M_ = method;
-  if (a === "public" && b1 === "gym") return { gym_name: db.gym.gym_name, phone: db.gym.phone, address: db.gym.address, timings: db.gym.timings };
+  if (a === "public" && b1 === "gym") return { gym_name: db.gym.gym_name, phone: db.gym.phone, address: db.gym.address, timings: db.gym.timings, member_app: MEMBER_APP };
   if (a === "auth" && b1 === "login") {
     const u = db.users.find((x) => x.phone === cleanPhone(String(b.phone)));
     if (!u || u.pw !== b.password) fail(401, "Wrong phone number or password");
     if (!u!.is_active) fail(403, "Your account is disabled. Please contact the gym.");
+    if (u!.role === "member" && !MEMBER_APP) fail(403, "The member app is coming soon. Please contact the front desk.");
     return { token: `demo:${u!.id}`, user: userOut(u!) };
   }
   if (a === "join" && b1 === "check") return { valid: joinValid(q.get("token")), gym_name: db.gym.gym_name };
@@ -450,6 +456,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   }
 
   if (a === "me") {
+    if (!MEMBER_APP) fail(403, "Member app coming soon");
     need(u, "member");
     const m = db.members.find((x) => x.user_id === u.id)!;
     if (!b1) return memberOut(m);
@@ -512,8 +519,8 @@ function dashboard(u: U) {
     attendance_14d: Array.from({ length: 14 }, (_, i) => { const d = addDays(t, i - 13); return { day: d, count: db.att.filter((a) => a.day === d).length }; }),
   };
   if (u.role === "owner") {
-    const now = new Date();
-    const months = Array.from({ length: 6 }, (_, i) => new Date(now.getFullYear(), now.getMonth() - 5 + i, 1));
+    const [ty, tm] = today().split("-").map(Number);
+    const months = Array.from({ length: 6 }, (_, i) => new Date(ty, tm - 1 - 5 + i, 1));
     data.revenue_by_month = months.map((d) => {
       const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
       return { month: d.toLocaleDateString("en-IN", { month: "short", year: "numeric" }), amount: db.pays.filter((p) => p.status === "verified" && p.verified_at?.startsWith(key)).reduce((s, p) => s + p.amount, 0) };

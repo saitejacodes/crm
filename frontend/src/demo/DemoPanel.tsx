@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { api, tokenStore } from "../api";
 import { useAuth } from "../auth";
 import { useToast } from "../ui";
-import { demoMembers, demoPunch, demoToken, resetDemo } from "./server";
+import { demoMembers, demoPunch, demoToken, MEMBER_APP, resetDemo } from "./server";
 
 const PEOPLE = [
   { label: "Owner", who: "Suresh", phone: "9000000000", pw: "owner123" },
@@ -12,7 +12,7 @@ const PEOPLE = [
   { label: "Member, ends in 2 days", who: "Priya", phone: "9845012345", pw: "9845012345" },
   { label: "Member, no plan yet", who: "Deepika", phone: "9345678901", pw: "9345678901" },
   { label: "Member, expired", who: "Rahul", phone: "9567890123", pw: "9567890123" },
-];
+].filter((p) => MEMBER_APP || !p.label.startsWith("Member"));  // the member app is off in this phase
 
 /** Only in the demo build: switch person, simulate the fingerprint machine and the entrance QR. */
 export default function DemoPanel() {

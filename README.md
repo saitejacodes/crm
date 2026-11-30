@@ -56,7 +56,8 @@ Everything runs on one small VPS with Docker: PostgreSQL, the API, and Caddy, wh
    cp .env.example .env && nano .env   # fill in domain, passwords, owner phone
    docker compose up -d --build
    ```
-3. Open `https://your-domain`. Sign in with the owner phone and password from `.env`. Then go to **Settings** and enter the gym name and UPI ID.
+   On every start the API container first runs `python -m app.manage init`: it applies database migrations and, the first time only, creates the gym settings, the 4 plans and the owner login from `OWNER_PHONE` / `OWNER_PASSWORD`. It never deletes or re-creates anything, so it is safe on every deploy.
+3. Open `https://your-domain`. Sign in with the owner phone and password from `.env`. Then go to **Settings** and enter the gym name and UPI ID. After that you can remove `OWNER_PASSWORD` from `.env`; to change the owner password later, run `docker compose exec api python -m app.manage reset-owner-password`.
 4. Backups: the `backup` service saves the database to `./backups` every day and keeps 14 days. Copy that folder off the server weekly (for example to Google Drive or Cloudflare R2) so a server failure can't lose everything.
 
 Port 80 must stay open: fingerprint machines usually send data over plain HTTP, and `/iclock/*` is served there without a redirect.
@@ -66,19 +67,30 @@ Port 80 must stay open: fingerprint machines usually send data over plain HTTP, 
 ```bash
 # API
 cd backend && pip install -r requirements.txt pytest httpx
-uvicorn app.main:app --reload            # SQLite by default, owner 9999999999 / admin123
-python -m pytest -q tests                # 32 tests; set TEST_DATABASE_URL to run on Postgres
+python -m app.manage init                # creates gym.db (SQLite) and asks for the owner phone + password
+uvicorn app.main:app --reload            # startup never writes to the database
+python -m pytest -q tests                # set TEST_DATABASE_URL to run on Postgres
 
 # Web
 cd frontend && npm install && npm run dev   # http://localhost:5173, proxies /api to :8000
 ```
 
-API docs: `http://localhost:8000/docs`. The future mobile app can use the same API (`/api/me/*` covers everything a member does).
+API docs: `http://localhost:8000/docs`. The member app (`/api/me/*` and `frontend/src/member/`) is switched off in this phase; set `MEMBER_APP_ENABLED=true` to turn it back on.
+
+### Database changes
+Every schema change is an Alembic migration in `backend/migrations/versions/`. Never edit an old one.
+```bash
+cd backend
+alembic revision --autogenerate -m "what changed"   # then read and fix the generated file by hand
+python -m app.manage migrate                        # apply (also part of `init`)
+alembic downgrade -1                                # undo the last one
+```
 
 ### Layout
 ```
 backend/app/
-  main.py          startup, default plans, owner account
+  main.py          startup (checks settings only)
+  manage.py        init / migrate / create-owner / reset-owner-password
   models.py        tables
   services.py      membership dates, status, receipts, rotating check-in code
   pricing.py       offers and discounts (server-side only)
@@ -91,6 +103,5 @@ frontend/src/
 ```
 
 ### Known limits in v1
-- Tables are created on startup (no migrations yet). Add Alembic before changing the schema on a live database.
 - Reminders open WhatsApp with the message filled in, and staff press send. Fully automatic WhatsApp messages need the WhatsApp Business API, which costs extra per message.
 - iPhone users use the website (installable from Safari's "Add to Home Screen"). The native app is the next phase.

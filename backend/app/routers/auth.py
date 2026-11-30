@@ -3,6 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import create_token, current_user, hash_password, require, verify_password, STAFF
+from ..config import settings
 from ..db import get_db
 from ..models import User
 from ..schemas import LoginIn, PasswordChange, TokenOut, UserCreate, UserOut, UserUpdate
@@ -25,6 +26,8 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(401, "Wrong phone number or password")
     if not user.is_active:
         raise HTTPException(403, "Your account is disabled. Please contact the gym.")
+    if user.role == "member" and not settings.member_app_enabled:
+        raise HTTPException(403, "The member app is coming soon. Please contact the front desk.")
     login_failures.clear(body.phone)
     return TokenOut(token=create_token(user), user=user_out(user, check_password=True))
 

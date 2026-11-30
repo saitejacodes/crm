@@ -12,13 +12,14 @@ Access rule: paid up -> user + fingerprints pushed to machine; expired / disable
 from machine. Fingerprints are kept in our DB and pushed back on renewal, so members never
 re-enrol. We only remove someone once we hold a backup of their fingerprint.
 """
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .config import settings
 from .models import Attendance, Device, DeviceCommand, FingerTemplate, Member, Punch
-from .services import member_status, now_local
+from .services import member_status, now_utc
 
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=5)
@@ -115,7 +116,7 @@ def get_device(db: Session, serial: str) -> Device:
         if waiting >= 20:
             return d  # someone is making up serials: answer, but don't store them
         db.add(d)
-    d.last_seen = now_local()
+    d.last_seen = now_utc()
     db.flush()
     return d
 
@@ -154,9 +155,11 @@ def handle_attlog(db: Session, d: Device, text: str) -> int:
             continue
         pin, ts = parts[0].strip(), parts[1].strip()
         try:
-            at = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S")
+            # the machine's clock is set to gym time and sends no time zone
+            local = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=settings.tz)
         except ValueError:
             continue
+        at, day = local.astimezone(timezone.utc), local.date()
         n += 1
         member = _member_by_pin(db, pin)
         if member is None:
@@ -171,12 +174,12 @@ def handle_attlog(db: Session, d: Device, text: str) -> int:
         else:
             result = "ok"
         db.add(Punch(device_id=d.id, pin=pin, member_id=member.id, punched_at=at, result=result))
-        key = (member.id, at.date())
+        key = (member.id, day)
         if result == "ok" and key not in seen:
             seen.add(key)
-            exists = db.scalar(select(Attendance).where(Attendance.member_id == member.id, Attendance.day == at.date()))
+            exists = db.scalar(select(Attendance).where(Attendance.member_id == member.id, Attendance.day == day))
             if not exists:
-                db.add(Attendance(member_id=member.id, day=at.date(), check_in_at=at, method="finger"))
+                db.add(Attendance(member_id=member.id, day=day, check_in_at=at, method="finger"))
     return n
 
 
@@ -216,7 +219,7 @@ def _requeue_unconfirmed(db: Session, d: Device) -> None:
     same member has replaced it (re-sending an old "add" after a newer "remove" would let them back in)."""
     stale = db.scalars(select(DeviceCommand).where(
         DeviceCommand.device_id == d.id, DeviceCommand.status == "sent",
-        DeviceCommand.sent_at < now_local() - RESEND_AFTER)).all()
+        DeviceCommand.sent_at < now_utc() - RESEND_AFTER)).all()
     for c in stale:
         newer = c.member_id is not None and db.scalar(select(DeviceCommand.id).where(
             DeviceCommand.device_id == d.id, DeviceCommand.member_id == c.member_id,
@@ -227,8 +230,8 @@ def _requeue_unconfirmed(db: Session, d: Device) -> None:
 
 
 def next_commands(db: Session, d: Device, limit: int = 20) -> str:
-    if d.last_sweep is None or now_local() - d.last_sweep > SWEEP_EVERY:
-        d.last_sweep = now_local()
+    if d.last_sweep is None or now_utc() - d.last_sweep > SWEEP_EVERY:
+        d.last_sweep = now_utc()
         sweep(db)
         db.flush()
     _requeue_unconfirmed(db, d)
@@ -240,7 +243,7 @@ def next_commands(db: Session, d: Device, limit: int = 20) -> str:
     if not cmds:
         return "OK"
     for c in cmds:
-        c.status, c.sent_at = "sent", now_local()
+        c.status, c.sent_at = "sent", now_utc()
     return "".join(f"C:{c.id}:{c.command}\n" for c in cmds)
 
 
@@ -263,6 +266,6 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
 def device_summary(db: Session, d: Device) -> dict:
     pending = db.scalar(select(func.count()).select_from(DeviceCommand).where(
         DeviceCommand.device_id == d.id, DeviceCommand.status.in_(("pending", "sent")))) or 0
-    online = d.last_seen is not None and now_local() - d.last_seen < ONLINE_WITHIN
+    online = d.last_seen is not None and now_utc() - d.last_seen < ONLINE_WITHIN
     return {"id": d.id, "serial": d.serial, "name": d.name, "is_active": d.is_active,
             "last_seen": d.last_seen, "online": online, "pending_commands": pending}

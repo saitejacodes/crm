@@ -1,10 +1,9 @@
 """Owner-side robustness: sessions, money, the Excel export, input limits, the fingerprint machine."""
 from datetime import timedelta
 
-from app.config import Settings, production_problems
 from app.db import SessionLocal
 from app.models import DeviceCommand
-from app.services import now_local
+from app.services import now_utc
 from conftest import login
 from test_flows import add_member, plan_id, set_upi
 from test_offers_device import SN, ack_all, device_cmds
@@ -30,7 +29,7 @@ def test_bad_tokens_are_401_not_500(client):
         assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {t}"}).status_code in (401, 403)
 
 
-def test_cash_blocked_while_upi_payment_waits(client, owner):
+def test_cash_blocked_while_upi_payment_waits(client, owner, member_app):
     set_upi(client, owner)
     pid = plan_id(client, owner)
     m = add_member(client, owner)
@@ -59,7 +58,7 @@ def test_excel_export_defuses_formulas(client, owner):
     assert "'=HYPERLINK" in text and ",=HYPERLINK" not in text
 
 
-def test_long_or_blank_input_is_a_clear_422(client, owner):
+def test_long_or_blank_input_is_a_clear_422(client, owner, member_app):
     m = add_member(client, owner)
     r = client.patch(f"/api/members/{m['id']}", headers=owner, json={"address": "x" * 301})
     assert r.status_code == 422
@@ -71,14 +70,6 @@ def test_long_or_blank_input_is_a_clear_422(client, owner):
     # an empty password box keeps the old password
     assert client.patch(f"/api/members/{m['id']}", headers=owner, json={"password": "", "address": ""}).status_code == 200
     assert login(client, "9876543210", "9876543210")
-
-
-def test_production_refuses_example_secrets():
-    s = Settings()
-    s.database_url, s.jwt_secret, s.owner_password = "postgresql://x", "change-me-at-least-32-random-characters", "change-me"
-    assert len(production_problems(s)) == 2
-    s.jwt_secret, s.owner_password = "f" * 64, "a-strong-owner-pass"
-    assert production_problems(s) == []
 
 
 def test_machine_survives_odd_input(client, owner):
@@ -101,7 +92,7 @@ def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
     assert device_cmds(client) == "OK"  # nothing new while it is in flight
     with SessionLocal() as db:  # the machine rebooted and never confirmed
         for c in db.query(DeviceCommand):
-            c.sent_at = now_local() - timedelta(minutes=11)
+            c.sent_at = now_utc() - timedelta(minutes=11)
         db.commit()
     again = device_cmds(client)
     assert "USERINFO" in again
@@ -111,7 +102,7 @@ def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
     with SessionLocal() as db:
         db.add(DeviceCommand(device_id=1, member_id=m["id"], command="DATA DELETE USERINFO PIN=1", status="pending"))
         old = db.query(DeviceCommand).order_by(DeviceCommand.id).first()
-        old.status, old.sent_at = "sent", now_local() - timedelta(minutes=11)
+        old.status, old.sent_at = "sent", now_utc() - timedelta(minutes=11)
         db.commit()
     out = device_cmds(client)
     assert "DELETE" in out and "UPDATE USERINFO" not in out

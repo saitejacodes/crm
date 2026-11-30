@@ -23,7 +23,7 @@ def link(client, owner):
     return r.json()["token"]
 
 
-def test_join_creates_member_who_logs_in_with_mobile(client, owner):
+def test_join_creates_member_who_logs_in_with_mobile(client, owner, member_app):
     t = link(client, owner)
     assert client.get("/api/join/check", params={"token": t}).json()["valid"] is True
     r = client.post("/api/join", json=form(t))
@@ -77,7 +77,7 @@ def test_join_link_is_staff_only(client):
     assert client.get("/api/join/link").status_code == 401
 
 
-def test_new_join_with_upi_waiting_is_not_listed_twice(client, owner):
+def test_new_join_with_upi_waiting_is_not_listed_twice(client, owner, member_app):
     t = link(client, owner)
     assert client.post("/api/join", json=form(t)).status_code == 201
     client.put("/api/settings", headers=owner, json={

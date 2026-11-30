@@ -1,4 +1,5 @@
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -6,27 +7,58 @@ from pathlib import Path
 import pytest
 
 _tmp = tempfile.mkdtemp()
-os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite:///{_tmp}/test.db")
+_DB = f"{_tmp}/test.db"
+os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL", f"sqlite:///{_DB}")
 os.environ["JWT_SECRET"] = "test-secret-that-is-at-least-32-bytes-long"
 os.environ["OWNER_PHONE"] = "9000000000"
 os.environ["OWNER_PASSWORD"] = "ownerpass"
+os.environ.pop("ENV", None)
+os.environ.pop("MEMBER_APP_ENABLED", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from alembic import command  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.db import Base, engine  # noqa: E402
-from app.main import app, init_db  # noqa: E402
-from app import ratelimit  # noqa: E402
+from app import manage, ratelimit  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.db import engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+SQLITE = settings.database_url.startswith("sqlite")
+_template: str | None = None
+
+
+def fresh_db() -> None:
+    """Every test starts from a database built by the real migrations + `manage init`.
+    SQLite: built once, then copied (fast). Postgres: rebuilt each time."""
+    global _template
+    engine.dispose()
+    if SQLITE:
+        if _template is None:
+            manage.init()
+            engine.dispose()
+            _template = f"{_tmp}/template.db"
+            shutil.copy(_DB, _template)
+        shutil.copy(_template, _DB)
+        return
+    with engine.begin() as conn:
+        command.downgrade(manage.alembic_config(conn), "base")
+    manage.init()
 
 
 @pytest.fixture()
 def client():
-    Base.metadata.drop_all(engine)
-    init_db()
+    fresh_db()
     for lim in ratelimit.ALL:
         lim.reset()
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture()
+def member_app(monkeypatch):
+    """Turns the member app on for tests of member features (it is off by default in this phase)."""
+    monkeypatch.setattr(settings, "member_app_enabled", True)
 
 
 def login(client, phone, password):

@@ -1,9 +1,10 @@
 import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth";
+import { useApi } from "./hooks";
 import Layout from "./Layout";
 import Login from "./pages/Login";
-import { Spinner } from "./ui";
+import { Button, Spinner } from "./ui";
 
 /* each screen downloads only when it is opened */
 const Attendance = lazy(() => import("./pages/Attendance"));
@@ -36,16 +37,7 @@ export default function App() {
       </Routes>
     );
   }
-  if (user.role === "member") {
-    return (
-      <Suspense fallback={<Spinner />}>
-        <Routes>
-          <Route path="/login" element={<Navigate to="/" replace />} />
-          <Route path="/*" element={<MemberApp />} />
-        </Routes>
-      </Suspense>
-    );
-  }
+  if (user.role === "member") return <MemberGate />;
   const home = user.role === "trainer" ? "/members" : "/";
   const owner = user.role === "owner";
   return (
@@ -72,5 +64,30 @@ export default function App() {
       </Route>
     </Routes>
     </Suspense>
+  );
+}
+
+/** The member app is switched off for this phase (MEMBER_APP_ENABLED on the server). A member who still
+ *  has an old login sees a short note instead; the member screens are never loaded. */
+function MemberGate() {
+  const { logout } = useAuth();
+  const { data: gym } = useApi<{ gym_name: string; phone: string; member_app?: boolean }>("/api/public/gym");
+  if (!gym) return <Spinner />;
+  if (gym.member_app) {
+    return (
+      <Suspense fallback={<Spinner />}>
+        <Routes>
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/*" element={<MemberApp />} />
+        </Routes>
+      </Suspense>
+    );
+  }
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-[380px] flex-col justify-center gap-4 p-6">
+      <h1 className="h-display text-[28px] font-bold">{gym.gym_name}</h1>
+      <p>The member app is coming soon. Please contact the front desk{gym.phone ? ` (${gym.phone})` : ""}.</p>
+      <Button size="lg" variant="line" onClick={logout}>Log out</Button>
+    </main>
   );
 }

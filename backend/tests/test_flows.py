@@ -1,6 +1,6 @@
 from datetime import timedelta
 
-from app.services import checkin_token, today
+from app.services import checkin_token, today_local
 from conftest import login
 
 
@@ -35,7 +35,7 @@ def test_new_member_with_desk_payment_is_active(client, owner):
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     assert m["code"] == "M0001"
     assert m["status"] == "active"
-    assert m["end_date"] == str(today() + timedelta(days=29))
+    assert m["end_date"] == str(today_local() + timedelta(days=29))
     pays = client.get(f"/api/members/{m['id']}/payments", headers=owner).json()
     assert pays[0]["status"] == "verified" and pays[0]["receipt_no"].startswith("R")
 
@@ -61,14 +61,14 @@ def test_renewal_stacks_after_current_period(client, owner):
     assert r.status_code == 201, r.text
     mss = client.get(f"/api/members/{m['id']}/memberships", headers=owner).json()
     newest, first = mss[0], mss[1]
-    assert newest["start_date"] == str(today() + timedelta(days=30))
-    assert newest["end_date"] == str(today() + timedelta(days=30 + 89))
-    assert first["end_date"] == str(today() + timedelta(days=29))
+    assert newest["start_date"] == str(today_local() + timedelta(days=30))
+    assert newest["end_date"] == str(today_local() + timedelta(days=30 + 89))
+    assert first["end_date"] == str(today_local() + timedelta(days=29))
     # status reflects the full stacked period
     assert client.get(f"/api/members/{m['id']}", headers=owner).json()["end_date"] == newest["end_date"]
 
 
-def test_member_upi_flow_verify(client, owner):
+def test_member_upi_flow_verify(client, owner, member_app):
     set_upi(client, owner)
     m = add_member(client, owner)
     mh = login(client, "9876543210", "9876543210")  # default password = phone
@@ -95,7 +95,7 @@ def test_member_upi_flow_verify(client, owner):
     assert m["id"] == me["id"]
 
 
-def test_reused_utr_rejected(client, owner):
+def test_reused_utr_rejected(client, owner, member_app):
     set_upi(client, owner)
     add_member(client, owner)
     add_member(client, owner, phone="9876500000")
@@ -106,7 +106,7 @@ def test_reused_utr_rejected(client, owner):
     assert client.post("/api/me/payments", headers=b, json={"plan_id": pid, "utr": "111122223333"}).status_code == 409
 
 
-def test_reject_payment_cancels_membership(client, owner):
+def test_reject_payment_cancels_membership(client, owner, member_app):
     set_upi(client, owner)
     add_member(client, owner)
     mh = login(client, "9876543210", "9876543210")
@@ -119,7 +119,7 @@ def test_reject_payment_cancels_membership(client, owner):
     assert client.post("/api/me/payments", headers=mh, json={"plan_id": plan_id(client, mh), "utr": "555566667778"}).status_code == 201
 
 
-def test_qr_checkin_once_per_day(client, owner):
+def test_qr_checkin_once_per_day(client, owner, member_app):
     add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     mh = login(client, "9876543210", "9876543210")
     tok = client.get("/api/attendance/kiosk-token", headers=owner).json()["token"]
@@ -130,7 +130,7 @@ def test_qr_checkin_once_per_day(client, owner):
     assert client.get("/api/dashboard", headers=owner).json()["checkins_today"] == 1
 
 
-def test_qr_checkin_bad_or_old_token(client, owner):
+def test_qr_checkin_bad_or_old_token(client, owner, member_app):
     import time
     from app.services import get_gym
     from app.db import SessionLocal
@@ -143,7 +143,7 @@ def test_qr_checkin_bad_or_old_token(client, owner):
     assert client.post("/api/me/checkin", headers=mh, json={"token": old}).status_code == 400
 
 
-def test_roles_and_permissions(client, owner):
+def test_roles_and_permissions(client, owner, member_app):
     r = client.post("/api/users", headers=owner, json={"name": "Desk Staff", "phone": "9111111111",
                                                        "password": "staff123", "role": "staff"})
     assert r.status_code == 201
@@ -187,7 +187,7 @@ def test_disabled_member_cannot_login(client, owner):
     assert r.status_code == 403
 
 
-def test_change_password(client, owner):
+def test_change_password(client, owner, member_app):
     add_member(client, owner)
     mh = login(client, "9876543210", "9876543210")
     assert client.post("/api/auth/password", headers=mh, json={"old_password": "x", "new_password": "newpass1"}).status_code == 400
@@ -213,7 +213,7 @@ def test_csv_export_and_revenue(client, owner):
     assert len(d["revenue_by_month"]) == 6
 
 
-def test_upi_not_configured(client, owner):
+def test_upi_not_configured(client, owner, member_app):
     add_member(client, owner)
     mh = login(client, "9876543210", "9876543210")
     r = client.get(f"/api/me/upi/{plan_id(client, mh)}", headers=mh)
@@ -245,5 +245,5 @@ def test_expiring_expired_and_lapsed_renewal(client, owner):
     # renewing a lapsed member starts from today, not from the old end date
     client.post(f"/api/members/{m['id']}/payments", headers=owner, json={"plan_id": plan_id(client, owner), "method": "cash"})
     got = client.get(f"/api/members/{m['id']}", headers=owner).json()
-    assert got["status"] == "active" and got["end_date"] == str(today() + timedelta(days=29))
+    assert got["status"] == "active" and got["end_date"] == str(today_local() + timedelta(days=29))
     assert client.post(f"/api/attendance/manual/{m['id']}", headers=owner).status_code == 200

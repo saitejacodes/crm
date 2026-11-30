@@ -19,11 +19,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # migrations + first-time setup, then the API (init never deletes or re-creates anything)
+    command: sh -c "python -m app.manage init && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'"
     environment:
+      ENV: production
+      MEMBER_APP_ENABLED: ${MEMBER_APP_ENABLED:-false}
       DATABASE_URL: postgresql+psycopg2://gym:${DB_PASSWORD}@db:5432/gym
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       OWNER_PHONE: ${OWNER_PHONE:?set OWNER_PHONE in .env}
-      OWNER_PASSWORD: ${OWNER_PASSWORD:?set OWNER_PASSWORD in .env}
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-}
       OWNER_NAME: ${OWNER_NAME:-Gym Owner}
       CORS_ORIGINS: https://${DOMAIN}
       GYM_TIMEZONE: Asia/Kolkata

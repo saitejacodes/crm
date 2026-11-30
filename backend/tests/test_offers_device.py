@@ -1,13 +1,15 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
-from app.services import today
+from app.config import settings
+
+from app.services import today_local
 from conftest import login
 from test_flows import add_member, plan_id, set_upi
 
 
 def make_offer(client, h, **kw):
     body = {"name": "Diwali Offer", "kind": "percent", "value": 20,
-            "starts_on": str(today() - timedelta(days=1)), "ends_on": str(today() + timedelta(days=5)), **kw}
+            "starts_on": str(today_local() - timedelta(days=1)), "ends_on": str(today_local() + timedelta(days=5)), **kw}
     return client.post("/api/offers", headers=h, json=body)
 
 
@@ -33,13 +35,13 @@ def test_offer_dates_and_plan_scope(client, owner):
     q_id = plan_id(client, owner, "Quarterly")
     make_offer(client, owner, kind="flat", value=500, plan_ids=[q_id])
     make_offer(client, owner, name="Next month", value=50,
-               starts_on=str(today() + timedelta(days=10)), ends_on=str(today() + timedelta(days=20)))
+               starts_on=str(today_local() + timedelta(days=10)), ends_on=str(today_local() + timedelta(days=20)))
     quotes = {q["plan_name"]: q for q in client.get("/api/quotes", headers=owner).json()}
     assert quotes["Monthly"]["price"] == 1000  # not in plan list, future offer not running
     assert quotes["Quarterly"]["price"] == 2200 and quotes["Quarterly"]["offer_name"] == "Diwali Offer"
 
 
-def test_best_offer_wins_and_code_offer(client, owner):
+def test_best_offer_wins_and_code_offer(client, owner, member_app):
     make_offer(client, owner, value=10)
     r = make_offer(client, owner, name="Anniversary", value=30, code="anniv30")
     assert r.json()["code"] == "ANNIV30"
@@ -75,7 +77,7 @@ def test_custom_discount_owner_only(client, owner):
 
 def test_offer_validation(client, owner):
     assert make_offer(client, owner, value=95).status_code == 422
-    assert make_offer(client, owner, ends_on=str(today() - timedelta(days=5))).status_code == 422
+    assert make_offer(client, owner, ends_on=str(today_local() - timedelta(days=5))).status_code == 422
     make_offer(client, owner, code="NEWYEAR")
     assert make_offer(client, owner, name="Dup", code="newyear").status_code == 409
 
@@ -98,7 +100,7 @@ def ack_all(client, text):
 def test_unknown_machine_is_ignored_until_owner_adds_it(client, owner):
     add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     assert "GET OPTION FROM: " + SN in client.get(f"/iclock/cdata?SN={SN}&options=all").text
-    r = client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG", content=f"1\t{today()} 06:10:00\t0\t1\t0\n")
+    r = client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG", content=f"1\t{today_local()} 06:10:00\t0\t1\t0\n")
     assert r.text == "OK"
     assert client.get("/api/attendance", headers=owner).json() == []
     assert device_cmds(client) == "OK"
@@ -117,10 +119,12 @@ def test_paid_member_pushed_and_punch_becomes_attendance(client, owner):
     assert client.get("/api/devices", headers=owner).json()[0]["online"] is True
 
     r = client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG&Stamp=999",
-                    content=f"{m['id']}\t{today()} 06:10:00\t0\t1\t0\n{m['id']}\t{today()} 07:30:00\t1\t1\t0\n")
+                    content=f"{m['id']}\t{today_local()} 06:10:00\t0\t1\t0\n{m['id']}\t{today_local()} 07:30:00\t1\t1\t0\n")
     assert r.text == "OK: 2"
     att = client.get("/api/attendance", headers=owner).json()
-    assert len(att) == 1 and att[0]["method"] == "finger" and att[0]["check_in_at"].endswith("06:10:00")
+    assert len(att) == 1 and att[0]["method"] == "finger"
+    # the machine sends gym time; we store UTC (00:40Z) and it reads back as 06:10 in the gym
+    assert datetime.fromisoformat(att[0]["check_in_at"]).astimezone(settings.tz).strftime("%H:%M") == "06:10"
 
 
 def _expire(member_id):
@@ -148,7 +152,7 @@ def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, ow
     assert f"DATA DELETE USERINFO PIN={m['id']}" in cmds
     ack_all(client, cmds)
     # expired member punches anyway (machine without door lock): no attendance, shows on dashboard
-    client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG", content=f"{m['id']}\t{today()} 18:00:00\t0\t1\t0\n")
+    client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG", content=f"{m['id']}\t{today_local()} 18:00:00\t0\t1\t0\n")
     assert client.get("/api/attendance", headers=owner).json() == []
     assert client.get("/api/dashboard", headers=owner).json()["blocked_punches_today"][0]["member_id"] == m["id"]
 
@@ -159,7 +163,7 @@ def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, ow
     assert f"DATA UPDATE FINGERTMP PIN={m['id']}\tFID=6\tSize=1184\tValid=1\tTMP=TU9DS0ZJTkdFUlBSSU5U" in cmds
 
 
-def test_upi_confirmation_enables_on_machine(client, owner):
+def test_upi_confirmation_enables_on_machine(client, owner, member_app):
     set_upi(client, owner)
     client.post("/api/devices", headers=owner, json={"serial": SN})
     add_member(client, owner)

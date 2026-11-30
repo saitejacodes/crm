@@ -6,16 +6,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import require
+from ..config import settings
 from ..db import get_db
 from ..models import Attendance, Member, Membership, Payment, Plan, User
 from ..schemas import AdmissionOut, AttendanceOut, CheckinIn, MemberOut, MembershipOut, PaymentOut, UpiSubmitIn, WorkoutOut
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..pricing import apply_quote, quote as price_quote
-from ..services import checkin_token_valid, get_gym, require_found, today
+from ..services import checkin_token_valid, get_gym, require_found, today_local
 from .attendance import do_checkin
 from .members import workout_out
 
-router = APIRouter(prefix="/api/me", tags=["member portal"])
+def member_app_on() -> None:
+    """The member app is switched off for the owner-dashboard phase (MEMBER_APP_ENABLED=false)."""
+    if not settings.member_app_enabled:
+        raise HTTPException(403, "Member app coming soon")
+
+
+router = APIRouter(prefix="/api/me", tags=["member portal"], dependencies=[Depends(member_app_on)])
 
 
 def _member(user: User) -> Member:
@@ -53,7 +60,7 @@ def upi_link(plan_id: int, code: str | None = None, user: User = Depends(require
     if not plan.is_active:
         raise HTTPException(400, "This plan is no longer available")
     m = _member(user)
-    q = price_quote(db, plan, m, today(), code)
+    q = price_quote(db, plan, m, today_local(), code)
     note = f"{m.code} {plan.name}"[:50]
     link = (f"upi://pay?pa={quote(gym.upi_id)}&pn={quote(gym.upi_payee_name or gym.gym_name)}"
             f"&am={q.price}.00&cu=INR&tn={quote(note)}")
@@ -71,7 +78,7 @@ def submit_upi_payment(body: UpiSubmitIn, user: User = Depends(require("member")
         raise HTTPException(409, "This UTR / reference number was already submitted")
     if db.scalar(select(Payment).where(Payment.member_id == m.id, Payment.status == "pending")):
         raise HTTPException(409, "You already have a payment waiting for verification")
-    q = price_quote(db, plan, m, today(), body.code)
+    q = price_quote(db, plan, m, today_local(), body.code)
     ms = Membership(member_id=m.id, plan_id=plan.id, status="pending")
     apply_quote(ms, q)
     ms.plan = plan

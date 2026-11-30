@@ -8,7 +8,7 @@ from ..db import get_db
 from ..models import Member, User
 from ..ratelimit import client_ip, join_submits
 from ..schemas import JoinIn
-from ..services import JOIN_TTL_SECONDS, get_gym, join_token, join_token_valid, now_local, today, add_member
+from ..services import JOIN_TTL_SECONDS, get_gym, join_token, join_token_valid, now_utc, today_local, add_member
 
 router = APIRouter(prefix="/api/join", tags=["admission form"])
 
@@ -36,16 +36,16 @@ def submit(body: JoinIn, request: Request, db: Session = Depends(get_db)):
     if not body.agree:
         raise HTTPException(400, "Please accept the terms and conditions")
     if db.scalar(select(User).where(User.phone == body.phone)):
-        raise HTTPException(409, "This mobile number is already a member. Log in with it instead.")
+        raise HTTPException(409, "This mobile number is already a member. Please ask at the reception.")
     # first password = mobile number; the app makes them set their own on first login
     u = User(name=body.name, phone=body.phone, password_hash=hash_password(body.phone), role="member")
     db.add(u)
     db.flush()
     m = Member(
-        user_id=u.id, joined_on=today(), gender=body.gender, dob=body.dob,
+        user_id=u.id, joined_on=today_local(), gender=body.gender, dob=body.dob,
         address=body.address, guardian_name=body.guardian_name, qualification=body.qualification,
         purpose=body.purpose, preferred_timings=body.preferred_timings, height_cm=body.height_cm,
-        weight_kg=body.weight_kg, photo=body.photo, signature=body.signature, terms_accepted_at=now_local(),
+        weight_kg=body.weight_kg, photo=body.photo, signature=body.signature, terms_accepted_at=now_utc(),
     )
     add_member(db, m)
     db.commit()

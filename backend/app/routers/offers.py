@@ -7,13 +7,13 @@ from ..db import get_db
 from ..models import Member, Membership, Offer, Plan, User
 from ..pricing import quote
 from ..schemas import OfferIn, OfferOut, QuoteOut
-from ..services import require_found, today
+from ..services import require_found, today_local
 
 router = APIRouter(prefix="/api", tags=["offers & pricing"])
 
 
 def offer_out(db: Session, o: Offer) -> OfferOut:
-    t = today()
+    t = today_local()
     state = "paused" if not o.is_active else "upcoming" if t < o.starts_on else "ended" if t > o.ends_on else "running"
     used = db.scalar(select(func.count()).select_from(Membership).where(
         Membership.offer_id == o.id, Membership.status == "active")) or 0
@@ -72,9 +72,9 @@ def plan_quotes(member_id: int | None = None, code: str | None = None,
     out = []
     for p in db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.duration_days)):
         try:
-            q = quote(db, p, member, today(), code)
+            q = quote(db, p, member, today_local(), code)
         except HTTPException:
-            q = quote(db, p, member, today(), None)  # code not valid for this plan: show normal price
+            q = quote(db, p, member, today_local(), None)  # code not valid for this plan: show normal price
         out.append(QuoteOut(plan_id=p.id, plan_name=p.name, duration_days=p.duration_days, list_price=q.list_price,
                             discount=q.discount, price=q.price, offer_name=q.offer_name))
     return out
