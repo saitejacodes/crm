@@ -9,7 +9,7 @@ export interface Member {
   id: number; user_id: number; code: string; name: string; phone: string; email: string | null;
   gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null;
   joined_on: string; trainer_id: number | null; trainer_name: string | null; notes: string | null;
-  is_active: boolean; device_enabled: boolean | null; has_fingerprint: boolean; admission_done: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
+  is_active: boolean; device_enabled: boolean | null; device_pin: string | null; source: "desk" | "qr_join" | "import"; has_fingerprint: boolean; admission_done: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
 }
 export interface Plan { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
 export interface Membership { id: number; plan_id: number; plan_name: string; start_date: string | null; end_date: string | null; amount: number; list_price: number | null; discount: number; discount_note: string | null; status: string; created_at: string | null }

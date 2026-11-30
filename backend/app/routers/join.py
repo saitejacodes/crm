@@ -46,6 +46,7 @@ def submit(body: JoinIn, request: Request, db: Session = Depends(get_db)):
         address=body.address, guardian_name=body.guardian_name, qualification=body.qualification,
         purpose=body.purpose, preferred_timings=body.preferred_timings, height_cm=body.height_cm,
         weight_kg=body.weight_kg, photo=body.photo, signature=body.signature, terms_accepted_at=now_utc(),
+        source="qr_join",
     )
     add_member(db, m)
     db.commit()

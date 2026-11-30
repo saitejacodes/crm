@@ -70,3 +70,12 @@ def login(client, phone, password):
 @pytest.fixture()
 def owner(client):
     return login(client, "9000000000", "ownerpass")
+
+
+def set_sync_mode(mode: str) -> None:
+    """Machine tests that expect adds and removals switch the app's machine sync on directly."""
+    from app.db import SessionLocal
+    from app.models import GymSettings
+    with SessionLocal() as db:
+        db.query(GymSettings).update({"device_sync_mode": mode})
+        db.commit()

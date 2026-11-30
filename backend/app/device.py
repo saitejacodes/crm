@@ -7,32 +7,56 @@ The machine calls us (no static IP or PC needed at the gym):
   GET  /iclock/getrequest?SN=..       it polls for commands (add / remove members)
   POST /iclock/devicecmd?SN=..        it reports command results
 
-Member PIN on the machine = member id (M0007 -> 7).
-Access rule: paid up -> user + fingerprints pushed to machine; expired / disabled -> user deleted
-from machine. Fingerprints are kept in our DB and pushed back on renewal, so members never
-re-enrol. We only remove someone once we hold a backup of their fingerprint.
+Member PIN on the machine = member.device_pin. Existing members keep the user ID they already have
+on the machine; new members get the next ID above everything we've seen (services.next_device_pin).
+
+What the app may send depends on the gym's sync mode (GymSettings.device_sync_mode):
+  off       only read the machine (DATA QUERY ...). This is the default until the owner goes live.
+  add_only  add / update members and restore fingerprints, never delete anyone
+  full      also remove expired / disabled members, and only if we hold their fingerprint backup
+Members re-enrol never: fingerprints are kept in our DB and pushed back on renewal.
+People on the machine who aren't our members (staff, old members) are never deleted.
 """
+import json
+import re
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from fastapi import HTTPException
+from sqlalchemy import func, not_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Attendance, Device, DeviceCommand, FingerTemplate, Member, Punch
-from .services import member_status, now_utc
+from .models import Attendance, Device, DeviceCommand, DeviceUser, FingerTemplate, Member, Punch
+from .services import get_gym, member_status, now_utc
 
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=5)
 RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine rebooted, network dropped)
 
 
+PIN_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
+READ_COMMANDS = ["DATA QUERY USERINFO", "DATA QUERY FINGERTMP"]  # BIODATA is read if the machine sends it
+MODES = ("off", "add_only", "full")
+
+
 def _member_by_pin(db: Session, pin: str) -> Member | None:
-    # PINs are our member ids; anything else (or absurdly long) is not one of ours
-    return db.get(Member, int(pin)) if pin.isdigit() and len(pin) <= 9 else None
+    return db.scalar(select(Member).where(Member.device_pin == pin)) if PIN_RE.match(pin or "") else None
 
 
-def pin_of(member: Member) -> str:
-    return str(member.id)
+def pin_of(member: Member) -> str | None:
+    return member.device_pin
+
+
+def sync_mode(db: Session) -> str:
+    return get_gym(db).device_sync_mode
+
+
+def allowed(command: str, mode: str) -> bool:
+    if mode == "full":
+        return True
+    if mode == "add_only":
+        return not command.startswith("DATA DELETE")
+    return command.startswith("DATA QUERY")  # off: reading only
 
 
 def _clean(v: str) -> str:
@@ -43,9 +67,14 @@ def active_devices(db: Session) -> list[Device]:
     return list(db.scalars(select(Device).where(Device.is_active.is_(True))))
 
 
-def queue(db: Session, member: Member | None, command: str, devices: list[Device] | None = None) -> None:
+def queue(db: Session, member: Member | None, command: str, devices: list[Device] | None = None,
+          mode: str | None = None) -> bool:
+    """Queue a command for the machine(s), unless the sync mode forbids it."""
+    if not allowed(command, mode or sync_mode(db)):
+        return False
     for d in devices if devices is not None else active_devices(db):
         db.add(DeviceCommand(device_id=d.id, member_id=member.id if member else None, command=command))
+    return True
 
 
 def enable_commands(member: Member) -> list[str]:
@@ -53,7 +82,9 @@ def enable_commands(member: Member) -> list[str]:
     cmds = [f"DATA UPDATE USERINFO PIN={pin}\tName={_clean(member.user.name)[:24]}\tPri=0\tPasswd=\tCard=\tGrp=1\tTZ=0000000000000000\tVerify=0"]
     for t in member.templates:
         table = "FINGERTMP" if t.kind == "FP" else "BIODATA"
-        cmds.append(f"DATA UPDATE {table} {t.raw}")
+        # a backup taken under an older machine ID must go back under the member's current one
+        raw = re.sub(r"^(PIN|Pin)=[^\t]*", rf"\g<1>={pin}", t.raw)
+        cmds.append(f"DATA UPDATE {table} {raw}")
     return cmds
 
 
@@ -61,43 +92,61 @@ def should_have_access(member: Member) -> bool:
     return member.user.is_active and member_status(member)["status"] in ("active", "expiring")
 
 
-def sync_member(db: Session, member: Member, devices: list[Device] | None = None) -> str:
+def sync_member(db: Session, member: Member, devices: list[Device] | None = None, mode: str | None = None) -> str:
     """Bring the machine in line with the member's plan. Returns what happened:
-    enabled | disabled | unchanged | needs_fingerprint_backup | no_device"""
+    enabled | disabled | unchanged | needs_fingerprint_backup | kept_add_only | sync_off | no_pin | no_device"""
     devices = devices if devices is not None else active_devices(db)
     if not devices:
         return "no_device"
+    mode = mode or sync_mode(db)
+    if mode == "off":
+        return "sync_off"  # don't touch device_enabled: going live later must still push these members
+    if not member.device_pin:
+        return "no_pin"
     want = should_have_access(member)
     if want and member.device_enabled is not True:
         for c in enable_commands(member):
-            queue(db, member, c, devices)
+            queue(db, member, c, devices, mode)
         member.device_enabled = True
         return "enabled"
     if not want and member.device_enabled is True:
+        if mode != "full":
+            return "kept_add_only"
         if not member.templates:
             # Deleting now would wipe a fingerprint we can't restore; keep them and flag it.
             return "needs_fingerprint_backup"
-        queue(db, member, f"DATA DELETE USERINFO PIN={pin_of(member)}", devices)
+        queue(db, member, f"DATA DELETE USERINFO PIN={pin_of(member)}", devices, mode)
         member.device_enabled = False
         return "disabled"
     return "unchanged"
 
 
+def would_remove(member: Member) -> bool:
+    """In full mode, would this member be removed from the machine right now?"""
+    return member.device_enabled is True and bool(member.device_pin) and not should_have_access(member)
+
+
 def sweep(db: Session) -> dict:
     """Daily expiry pass (run lazily from device polls, or on demand)."""
     devices = active_devices(db)
+    mode = sync_mode(db)
+    members = list(db.scalars(select(Member)))
+    if mode == "off":
+        return {"sync_off": len(members)}
     counts: dict[str, int] = {}
-    for m in db.scalars(select(Member)):
-        r = sync_member(db, m, devices)
+    for m in members:
+        r = sync_member(db, m, devices, mode)
         counts[r] = counts.get(r, 0) + 1
     return counts
 
 
 def push_all_members(db: Session, device: Device) -> int:
-    """New machine: load every paid-up member onto it."""
+    """New machine: load every paid-up member onto it (not while sync is off)."""
+    if sync_mode(db) == "off":
+        return 0
     n = 0
     for m in db.scalars(select(Member)):
-        if should_have_access(m):
+        if should_have_access(m) and m.device_pin:
             for c in enable_commands(m):
                 queue(db, m, c, [device])
             m.device_enabled = True
@@ -183,35 +232,128 @@ def handle_attlog(db: Session, d: Device, text: str) -> int:
     return n
 
 
-def handle_operlog(db: Session, d: Device, text: str) -> int:
+TABLE_KIND = {"USERINFO": "USER", "FINGERTMP": "FP", "BIODATA": "BIODATA"}
+
+
+def _du_raw(du: DeviceUser) -> dict:
+    try:
+        return json.loads(du.raw) if du.raw else {}
+    except ValueError:
+        return {}
+
+
+def _save_template(db: Session, member: Member, kind: str, fid: int, body: str) -> None:
+    t = db.scalar(select(FingerTemplate).where(FingerTemplate.member_id == member.id, FingerTemplate.fid == fid))
+    if t is None:
+        db.add(FingerTemplate(member_id=member.id, fid=fid, kind=kind, raw=body))
+        db.flush()
+    else:
+        t.kind, t.raw = kind, body
+
+
+def handle_users_upload(db: Session, d: Device, text: str, table: str | None = None) -> int:
+    """Users and fingerprints the machine sends: as OPERLOG lines ("USER PIN=..", "FP PIN=..") or as
+    table=USERINFO / FINGERTMP / BIODATA uploads (firmware differs). Everything is recorded in our
+    mirror of the machine (device_users); fingerprints of linked members are also kept as backups."""
     n = 0
     for line in text.splitlines():
         line = line.strip()
-        head, _, body = line.partition(" ")
-        kv = _kv(body)
-        member = _member_by_pin(db, kv.get("PIN") or kv.get("Pin") or "")
-        if member is None:
+        if not line:
             continue
-        if head == "USER":
-            # enrolled directly on the machine: it is on the device now
-            member.device_enabled = True
-            n += 1
-        elif head in ("FP", "BIODATA"):
+        head, _, rest = line.partition(" ")
+        if head in ("USER", "FP", "BIODATA"):
+            kind, body = head, rest
+        elif table in TABLE_KIND:
+            kind, body = TABLE_KIND[table], line
+        else:
+            continue
+        kv = _kv(body)
+        pin = kv.get("PIN") or kv.get("Pin") or ""
+        if not PIN_RE.match(pin):
+            continue
+        du = db.scalar(select(DeviceUser).where(DeviceUser.device_id == d.id, DeviceUser.pin == pin))
+        if du is None:
+            du = DeviceUser(device_id=d.id, pin=pin, privilege=0, has_fingerprint=False, template_count=0, ignored=False)
+            db.add(du)
+        raw = _du_raw(du)
+        fid = None
+        if kind == "USER":
+            du.name = (kv.get("Name") or "")[:120] or du.name
+            pri = kv.get("Pri") or kv.get("Privilege") or ""
+            if pri.isdigit() and len(pri) <= 3:
+                du.privilege = int(pri)
+            raw["user"] = body
+        else:
             fid_s = kv.get("FID") or kv.get("No") or "0"
             if not fid_s.isdigit() or len(fid_s) > 3:
                 continue
             fid = int(fid_s)
-            kind = "FP" if head == "FP" else "BIODATA"
-            t = db.scalar(select(FingerTemplate).where(FingerTemplate.member_id == member.id, FingerTemplate.fid == fid))
-            if t is None:
-                t = FingerTemplate(member_id=member.id, fid=fid, kind=kind, raw=body)
-                db.add(t)
-            else:
-                t.kind, t.raw = kind, body
-            if member.device_enabled is None:
-                member.device_enabled = True
+            raw.setdefault("templates", {})[f"{kind}:{fid}"] = body
+            du.template_count = len(raw["templates"])
+            du.has_fingerprint = True
+        du.raw = json.dumps(raw)
+        du.last_seen_at = now_utc()
+        db.flush()
+        if du.member_id is None:
+            m = _member_by_pin(db, pin)
+            if m is not None:
+                du.member_id = m.id  # same ID in our records and on the machine: it's them
+        if du.member_id is not None:
+            member = db.get(Member, du.member_id)
+            if kind == "USER" or member.device_enabled is None:
+                member.device_enabled = True  # they are on the machine
+            if fid is not None:
+                _save_template(db, member, kind, fid, body)
+        n += 1
+    return n
+
+
+def handle_operlog(db: Session, d: Device, text: str) -> int:
+    return handle_users_upload(db, d, text)
+
+
+def queue_read_users(db: Session, d: Device) -> int:
+    """Ask the machine to send every user and fingerprint it holds. Read-only, allowed in every mode."""
+    waiting = set(db.scalars(select(DeviceCommand.command).where(
+        DeviceCommand.device_id == d.id, DeviceCommand.status.in_(("pending", "sent")))))
+    n = 0
+    for c in READ_COMMANDS:
+        if c not in waiting:
+            db.add(DeviceCommand(device_id=d.id, member_id=None, command=c))
             n += 1
     return n
+
+
+def first_read_if_needed(db: Session, d: Device) -> None:
+    """On the handshake of an approved machine we've never read, read it."""
+    if d.is_active and not db.scalar(select(DeviceUser.id).where(DeviceUser.device_id == d.id).limit(1)):
+        queue_read_users(db, d)
+
+
+def link_device_user(db: Session, du: DeviceUser, member: Member) -> None:
+    """This person on the machine is this member: the member takes the machine's user ID."""
+    other = db.scalar(select(Member).where(Member.device_pin == du.pin, Member.id != member.id))
+    if other is not None:
+        raise HTTPException(409, f"Machine ID {du.pin} is already {other.user.name} ({other.code})")
+    for old in db.scalars(select(DeviceUser).where(DeviceUser.member_id == member.id, DeviceUser.id != du.id)):
+        old.member_id = None
+    member.device_pin = du.pin
+    member.device_enabled = True
+    du.member_id, du.ignored = member.id, False
+    db.flush()
+    for key, body in _du_raw(du).get("templates", {}).items():
+        kind, _, fid = key.partition(":")
+        if fid.isdigit():
+            _save_template(db, member, kind, int(fid), body)
+
+
+def unlink_device_user(db: Session, du: DeviceUser) -> None:
+    """Not this member after all. Their fingerprint backups stay."""
+    if du.member_id is not None:
+        m = db.get(Member, du.member_id)
+        if m is not None and m.device_pin == du.pin:
+            m.device_pin, m.device_enabled = None, None
+    du.member_id = None
 
 
 def _requeue_unconfirmed(db: Session, d: Device) -> None:
@@ -236,10 +378,14 @@ def next_commands(db: Session, d: Device, limit: int = 20) -> str:
         db.flush()
     _requeue_unconfirmed(db, d)
     db.flush()
-    cmds = list(db.scalars(
-        select(DeviceCommand).where(DeviceCommand.device_id == d.id, DeviceCommand.status == "pending")
-        .order_by(DeviceCommand.id).limit(limit)
-    ))
+    q = select(DeviceCommand).where(DeviceCommand.device_id == d.id, DeviceCommand.status == "pending")
+    # a command queued under an earlier mode waits until the mode allows it (never sent behind the owner's back)
+    mode = sync_mode(db)
+    if mode == "off":
+        q = q.where(DeviceCommand.command.like("DATA QUERY%"))
+    elif mode == "add_only":
+        q = q.where(not_(DeviceCommand.command.like("DATA DELETE%")))
+    cmds = list(db.scalars(q.order_by(DeviceCommand.id).limit(limit)))
     if not cmds:
         return "OK"
     for c in cmds:
@@ -267,5 +413,9 @@ def device_summary(db: Session, d: Device) -> dict:
     pending = db.scalar(select(func.count()).select_from(DeviceCommand).where(
         DeviceCommand.device_id == d.id, DeviceCommand.status.in_(("pending", "sent")))) or 0
     online = d.last_seen is not None and now_utc() - d.last_seen < ONLINE_WITHIN
+    users = list(db.scalars(select(DeviceUser).where(DeviceUser.device_id == d.id)))
     return {"id": d.id, "serial": d.serial, "name": d.name, "is_active": d.is_active,
-            "last_seen": d.last_seen, "online": online, "pending_commands": pending}
+            "last_seen": d.last_seen, "online": online, "pending_commands": pending,
+            "users_on_machine": len(users), "with_fingerprint": sum(u.has_fingerprint for u in users),
+            "linked": sum(u.member_id is not None for u in users),
+            "unlinked": sum(u.member_id is None and not u.ignored for u in users)}

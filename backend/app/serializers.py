@@ -20,6 +20,7 @@ def member_out(m: Member, alert_days: int = 7) -> MemberOut:
         emergency_contact=m.emergency_contact, joined_on=m.joined_on, trainer_id=m.trainer_id,
         trainer_name=m.trainer.name if m.trainer else None, notes=m.notes,
         is_active=m.user.is_active, device_enabled=m.device_enabled,
+        device_pin=m.device_pin, source=m.source or "desk",
         has_fingerprint=bool(m.templates), admission_done=m.terms_accepted_at is not None, **st,
     )
 

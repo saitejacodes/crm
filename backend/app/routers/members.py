@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
@@ -12,7 +12,7 @@ from ..schemas import (
 from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
-from ..services import add_member, get_gym, mark_verified, now_utc, require_found, today_local
+from ..services import add_member, audit, get_gym, mark_verified, now_utc, require_found, today_local
 
 router = APIRouter(prefix="/api/members", tags=["members"])
 
@@ -50,7 +50,9 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
         if staff.role != "owner":
             raise HTTPException(403, "Only the owner can give a custom discount. Use an offer instead.")
         q = manual_quote(plan, body.amount, body.discount_reason)
+        custom = True
     else:
+        custom = False
         q = quote(db, plan, member, today_local(), body.code)
     amount = q.price
     ms = Membership(member_id=member.id, plan_id=plan.id, status="pending")
@@ -65,6 +67,9 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
     db.flush()
     mark_verified(db, p, staff.id)
     db.flush()
+    if custom:
+        audit(db, staff, "custom_price", "payment", p.id, {"list_price": plan.price},
+              {"amount": amount, "plan": plan.name, "member_id": member.id}, body.discount_reason)
     db.refresh(member)
     sync_member(db, member)
     return p
@@ -82,7 +87,8 @@ def list_members(
         stmt = stmt.where(Member.trainer_id == user.id)
     if q:
         like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(User.name.ilike(like), User.phone.ilike(like), Member.code.ilike(like)))
+        stmt = stmt.where(or_(User.name.ilike(like), User.phone.ilike(like), Member.code.ilike(like),
+                              Member.device_pin == q.strip()))
     alert = get_gym(db).expiry_alert_days
     out = [member_out(m, alert) for m in db.scalars(stmt).unique()]
     if status == "inactive":
@@ -94,8 +100,6 @@ def list_members(
 
 @router.post("", response_model=MemberOut, status_code=201)
 def create_member(body: MemberCreate, staff: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    if db.scalar(select(User).where(User.phone == body.phone)):
-        raise HTTPException(409, "This phone number is already registered")
     _validate_trainer(db, body.trainer_id)
     # If staff didn't set a password, the phone number is the first password;
     # the member app nudges them to change it.
@@ -118,6 +122,16 @@ def create_member(body: MemberCreate, staff: User = Depends(require(*STAFF)), db
     return member_out(m, get_gym(db).expiry_alert_days)
 
 
+@router.get("/phone-check")
+def phone_check(phone: str = Query(min_length=10, max_length=15), exclude_id: int | None = None,
+                _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    """Who else has this mobile number. Families share phones, so this is a heads-up, not a block."""
+    stmt = select(Member).join(Member.user).where(User.phone == phone.strip())
+    if exclude_id:
+        stmt = stmt.where(Member.id != exclude_id)
+    return [{"id": m.id, "code": m.code, "name": m.user.name} for m in db.scalars(stmt.order_by(Member.id))]
+
+
 @router.get("/{member_id}", response_model=MemberOut)
 def get_member(member_id: int, user: User = Depends(require(*STAFF_TRAINER)), db: Session = Depends(get_db)):
     return member_out(_get_member(db, member_id, user), get_gym(db).expiry_alert_days)
@@ -129,18 +143,16 @@ def get_admission(member_id: int, user: User = Depends(require(*STAFF_TRAINER)),
 
 
 @router.patch("/{member_id}", response_model=MemberOut)
-def update_member(member_id: int, body: MemberUpdate, _: User = Depends(require(*STAFF)),
+def update_member(member_id: int, body: MemberUpdate, staff: User = Depends(require(*STAFF)),
                   db: Session = Depends(get_db)):
     m = require_found(db.get(Member, member_id), "Member")
+    was_active = m.user.is_active
     data = body.model_dump(exclude_unset=True)
     for k in ("name", "phone", "is_active", "password"):  # these can't be blanked, only changed
         if data.get(k) is None:
             data.pop(k, None)
     if "trainer_id" in data:
         _validate_trainer(db, data["trainer_id"])
-    if data.get("phone") and data["phone"] != m.user.phone:
-        if db.scalar(select(User).where(User.phone == data["phone"])):
-            raise HTTPException(409, "This phone number is already registered")
     for k in ("name", "phone", "email", "is_active"):
         if k in data:
             setattr(m.user, k, data.pop(k))
@@ -148,6 +160,8 @@ def update_member(member_id: int, body: MemberUpdate, _: User = Depends(require(
         m.user.password_hash = hash_password(data.pop("password"))
     for k, v in data.items():
         setattr(m, k, v)
+    if m.user.is_active != was_active:
+        audit(db, staff, "member_update", "member", m.id, {"is_active": was_active}, {"is_active": m.user.is_active})
     db.flush()
     sync_member(db, m)
     db.commit()

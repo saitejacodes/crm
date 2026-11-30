@@ -69,7 +69,7 @@ export default function MemberDetail() {
                 ["Phone", m.phone], ["Current plan", planLabel], ["Paid till", m.end_date ? fmtDate(m.end_date) : "—"],
                 ["Trainer", m.trainer_name ?? "Not assigned"], ["Visits this month", `${monthVisits}${inToday ? ", in today" : ""}`],
                 ["Emergency contact", m.emergency_contact || "Not added"],
-                ["Fingerprint machine", `User ID ${m.id}, ${m.has_fingerprint ? "fingerprint saved" : "fingerprint not enrolled yet"}`],
+                ["Fingerprint machine", `${m.device_pin ? `Machine ID ${m.device_pin}` : "Machine ID not given yet"}, ${m.has_fingerprint ? "fingerprint saved" : "fingerprint not enrolled yet"}`],
               ].map(([k, v]) => (
                 <div key={k}><dt className="text-[13px] text-muted">{k}</dt><dd>{v}</dd></div>
               ))}

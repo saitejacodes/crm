@@ -4,7 +4,7 @@ from datetime import timedelta
 from app.db import SessionLocal
 from app.models import DeviceCommand
 from app.services import now_utc
-from conftest import login
+from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id, set_upi
 from test_offers_device import SN, ack_all, device_cmds
 
@@ -85,6 +85,7 @@ def test_machine_survives_odd_input(client, owner):
 
 
 def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
+    set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     client.post("/api/devices", headers=owner, json={"serial": SN, "name": "Entrance"})
     first = device_cmds(client)

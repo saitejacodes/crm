@@ -201,6 +201,8 @@ class MemberOut(BaseModel):
     notes: str | None
     is_active: bool
     device_enabled: bool | None = None
+    device_pin: str | None = None
+    source: str = "desk"
     has_fingerprint: bool = False
     admission_done: bool = False
     status: str
@@ -379,6 +381,29 @@ class DeviceOut(BaseModel):
     last_seen: datetime | None
     online: bool
     pending_commands: int
+    users_on_machine: int = 0
+    with_fingerprint: int = 0
+    linked: int = 0
+    unlinked: int = 0
+
+
+class MemberRef(BaseModel):
+    id: int
+    code: str
+    name: str
+
+
+class DeviceUserOut(BaseModel):
+    id: int
+    device_id: int
+    pin: str
+    name: str | None
+    privilege: int
+    has_fingerprint: bool
+    template_count: int
+    last_seen_at: datetime | None
+    ignored: bool
+    member: MemberRef | None
 
 
 TokenOut.model_rebuild()

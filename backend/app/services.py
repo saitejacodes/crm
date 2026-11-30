@@ -1,4 +1,5 @@
 """Business rules shared by routers."""
+import json
 import hashlib
 import hmac
 import secrets
@@ -11,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Counter, GymSettings, Member, Membership, Payment, now_utc
+from .models import AuditLog, Counter, DeviceUser, GymSettings, Member, Membership, Payment, now_utc
 
 # ---- time: store UTC (models.now_utc), think in gym time (Asia/Kolkata) ----
 
@@ -153,13 +154,46 @@ def activate_membership(db: Session, ms: Membership) -> None:
     ms.status = "active"
 
 
+def _numeric_pin(p: str | None) -> int:
+    return int(p) if p and p.isdigit() and len(p) <= 9 else 0
+
+
+def next_device_pin(db: Session) -> str:
+    """Next free machine user ID: above every ID we hold AND every ID seen on the machine, so a new
+    member never lands on an existing person."""
+    known = max([0] + [_numeric_pin(p) for p in db.scalars(select(Member.device_pin))]
+                + [_numeric_pin(p) for p in db.scalars(select(DeviceUser.pin))])
+    n = next_number(db, "device_pin", lambda _db: known)
+    if n <= known:  # the machine has users the counter didn't know about yet
+        db.execute(update(Counter).where(Counter.name == "device_pin").values(value=known + 1))
+        n = known + 1
+    return str(n)
+
+
 def add_member(db: Session, member: Member) -> Member:
-    """Insert, then give the next member code (M0001...) from the counter. Existing codes never change."""
+    """Insert, then give the next member code (M0001...) from the counter, and a machine user ID unless
+    the member already has one (imported from the machine). Existing codes never change."""
     member.code = f"tmp-{secrets.token_hex(6)}"
     db.add(member)
     db.flush()
     member.code = f"M{next_number(db, 'member_code', _members_before):04d}"
+    member.device_pin = member.device_pin or next_device_pin(db)
     return member
+
+
+def period_start(plan, end: date) -> date:
+    """First day of a period that ends on `end` (used for imported paid-till dates).
+    The single place to change if plans move to calendar months."""
+    return end - timedelta(days=plan.duration_days - 1)
+
+
+def audit(db: Session, user, action: str, entity: str, entity_id: int | None = None,
+          before: dict | None = None, after: dict | None = None, reason: str | None = None) -> None:
+    """Record who changed what and why. The caller commits."""
+    def plain(v):  # dates and Decimals become text so they fit a JSON column
+        return None if v is None else json.loads(json.dumps(v, default=str))
+    db.add(AuditLog(user_id=getattr(user, "id", None), action=action, entity=entity, entity_id=entity_id,
+                    before=plain(before), after=plain(after), reason=(reason or None) and reason[:300]))
 
 
 def is_default_password(user) -> bool:

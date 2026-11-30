@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from app.config import settings
 
 from app.services import today_local
-from conftest import login
+from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id, set_upi
 
 
@@ -109,6 +109,7 @@ def test_unknown_machine_is_ignored_until_owner_adds_it(client, owner):
 
 
 def test_paid_member_pushed_and_punch_becomes_attendance(client, owner):
+    set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     r = client.post("/api/devices", headers=owner, json={"serial": SN, "name": "Entrance"})
     assert r.status_code == 201 and r.json()["pending_commands"] == 1
@@ -138,6 +139,7 @@ def _expire(member_id):
 
 
 def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, owner):
+    set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     client.post("/api/devices", headers=owner, json={"serial": SN})
     ack_all(client, device_cmds(client))
@@ -164,6 +166,7 @@ def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, ow
 
 
 def test_upi_confirmation_enables_on_machine(client, owner, member_app):
+    set_sync_mode("full")
     set_upi(client, owner)
     client.post("/api/devices", headers=owner, json={"serial": SN})
     add_member(client, owner)
@@ -175,6 +178,7 @@ def test_upi_confirmation_enables_on_machine(client, owner, member_app):
 
 
 def test_no_fingerprint_backup_means_not_removed(client, owner):
+    set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     client.post("/api/devices", headers=owner, json={"serial": SN})
     ack_all(client, device_cmds(client))
@@ -186,6 +190,7 @@ def test_no_fingerprint_backup_means_not_removed(client, owner):
 
 
 def test_disabling_account_removes_from_machine(client, owner):
+    set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     client.post("/api/devices", headers=owner, json={"serial": SN})
     ack_all(client, device_cmds(client))

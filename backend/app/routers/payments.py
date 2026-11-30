@@ -13,7 +13,7 @@ from ..models import Member, Membership, Payment, User
 from ..schemas import PaymentOut, RejectIn
 from ..device import sync_member
 from ..serializers import payment_out
-from ..services import local_day_bounds, mark_verified, now_utc, require_found, to_local
+from ..services import audit, local_day_bounds, mark_verified, now_utc, require_found, to_local
 
 router = APIRouter(prefix="/api/payments", tags=["payments"])
 
@@ -53,6 +53,8 @@ def verify(payment_id: int, staff: User = Depends(require(*STAFF)), db: Session 
     if p.status != "pending":
         raise HTTPException(400, f"Payment is already {p.status}")
     mark_verified(db, p, staff.id)
+    audit(db, staff, "payment_verify", "payment", p.id, {"status": "pending"},
+          {"status": "verified", "receipt_no": p.receipt_no, "amount": p.amount})
     db.flush()
     db.refresh(p.member)
     sync_member(db, p.member)
@@ -71,6 +73,7 @@ def reject(payment_id: int, body: RejectIn, staff: User = Depends(require(*STAFF
     p.verified_at = now_utc()
     if p.membership and p.membership.status == "pending":
         p.membership.status = "cancelled"
+    audit(db, staff, "payment_reject", "payment", p.id, {"status": "pending"}, {"status": "rejected"}, p.note)
     db.commit()
     return payment_out(p)
 

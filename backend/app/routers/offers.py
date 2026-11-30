@@ -7,7 +7,7 @@ from ..db import get_db
 from ..models import Member, Membership, Offer, Plan, User
 from ..pricing import quote
 from ..schemas import OfferIn, OfferOut, QuoteOut
-from ..services import require_found, today_local
+from ..services import audit, require_found, today_local
 
 router = APIRouter(prefix="/api", tags=["offers & pricing"])
 
@@ -41,18 +41,22 @@ def list_offers(_: User = Depends(require(*STAFF)), db: Session = Depends(get_db
 
 
 @router.post("/offers", response_model=OfferOut, status_code=201)
-def create_offer(body: OfferIn, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def create_offer(body: OfferIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     o = Offer()
     _save(db, o, body)
     db.add(o)
+    db.flush()
+    audit(db, user, "offer_create", "offer", o.id, None, body.model_dump())
     db.commit()
     return offer_out(db, o)
 
 
 @router.put("/offers/{offer_id}", response_model=OfferOut)
-def update_offer(offer_id: int, body: OfferIn, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def update_offer(offer_id: int, body: OfferIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     o = require_found(db.get(Offer, offer_id), "Offer")
+    before = offer_out(db, o).model_dump()
     _save(db, o, body)
+    audit(db, user, "offer_update", "offer", o.id, before, body.model_dump())
     db.commit()
     return offer_out(db, o)
 

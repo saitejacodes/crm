@@ -1,7 +1,8 @@
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (
-    Boolean, Date, DateTime, ForeignKey, Integer, String, Text, TypeDecorator, UniqueConstraint,
+    JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -37,9 +38,12 @@ ROLES = ("owner", "staff", "trainer", "member")
 
 class User(Base):
     __tablename__ = "users"
+    # Logins (owner/staff/trainer) need a unique phone; members may share one (families).
+    __table_args__ = (Index("uq_users_login_phone", "phone", unique=True,
+                            sqlite_where=text("role != 'member'"), postgresql_where=text("role != 'member'")),)
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
-    phone: Mapped[str] = mapped_column(String(15), unique=True, index=True)
+    phone: Mapped[str] = mapped_column(String(15), index=True)
     email: Mapped[str | None] = mapped_column(String(200), nullable=True)
     password_hash: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(20), index=True)
@@ -75,6 +79,10 @@ class Member(Base):
     terms_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     # is the member currently allowed on the fingerprint machine(s)? None = never pushed
     device_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # the member's user ID on the BioMax machine (existing members keep the ID they already have)
+    device_pin: Mapped[str | None] = mapped_column(String(20), nullable=True, unique=True, index=True)
+    source: Mapped[str] = mapped_column(String(10), default="desk", server_default="desk")  # import | qr_join | desk
+    imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     user: Mapped[User] = relationship(back_populates="member", foreign_keys=[user_id])
     trainer: Mapped[User | None] = relationship(foreign_keys=[trainer_id])
@@ -108,6 +116,9 @@ class Membership(Base):
     offer_id: Mapped[int | None] = mapped_column(ForeignKey("offers.id"), nullable=True)
     discount_note: Mapped[str | None] = mapped_column(String(120), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="pending")
+    # app = paid in the app; import = paid-till copied from the paper register (₹0, not revenue);
+    # adjustment = owner changed the end date
+    source: Mapped[str] = mapped_column(String(12), default="app", server_default="app")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
 
     member: Mapped[Member] = relationship(back_populates="memberships")
@@ -167,6 +178,8 @@ class GymSettings(Base):
     timings: Mapped[str] = mapped_column(String(200), default="")
     expiry_alert_days: Mapped[int] = mapped_column(Integer, default=7)
     checkin_secret: Mapped[str] = mapped_column(String(64))
+    # off = only read the machine; add_only = add/update, never delete; full = also remove expired
+    device_sync_mode: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
 
 
 class Offer(Base):
@@ -240,3 +253,34 @@ class Counter(Base):
     __tablename__ = "counters"
     name: Mapped[str] = mapped_column(String(40), primary_key=True)
     value: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DeviceUser(Base):
+    """Our copy of who is on the machine (read from it), linked to a member when we know who it is."""
+    __tablename__ = "device_users"
+    __table_args__ = (UniqueConstraint("device_id", "pin", name="uq_device_user_pin"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"), index=True)
+    pin: Mapped[str] = mapped_column(String(20))
+    name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    privilege: Mapped[int] = mapped_column(Integer, default=0)
+    has_fingerprint: Mapped[bool] = mapped_column(Boolean, default=False)
+    template_count: Mapped[int] = mapped_column(Integer, default=0)
+    raw: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON: {"user": "...", "templates": {"FP:6": "..."}}
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"), nullable=True, index=True)
+    ignored: Mapped[bool] = mapped_column(Boolean, default=False)  # owner said: staff / old member, leave alone
+
+
+class AuditLog(Base):
+    """Who changed what, and why. Written for money, dates, machine and settings changes."""
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, index=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    action: Mapped[str] = mapped_column(String(40))
+    entity: Mapped[str] = mapped_column(String(40))
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(300), nullable=True)

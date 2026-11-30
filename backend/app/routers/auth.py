@@ -19,7 +19,9 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
     ip = f"ip:{client_ip(request)}"
     login_failures.check(body.phone)
     login_failures_ip.check(ip)
-    user = db.scalar(select(User).where(User.phone == body.phone))
+    # members may share a family phone; the owner/staff login on that number comes first
+    user = db.scalars(select(User).where(User.phone == body.phone)
+                      .order_by(User.role == "member", User.id)).first()
     if not user or not verify_password(body.password, user.password_hash):
         login_failures.hit(body.phone)
         login_failures_ip.hit(ip)
@@ -59,8 +61,8 @@ def list_team(role: str | None = None, _: User = Depends(require(*STAFF)), db: S
 
 @router.post("/users", response_model=UserOut, status_code=201)
 def create_team_member(body: UserCreate, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
-    if db.scalar(select(User).where(User.phone == body.phone)):
-        raise HTTPException(409, "This phone number is already registered")
+    if db.scalar(select(User).where(User.phone == body.phone, User.role != "member")):
+        raise HTTPException(409, "This phone number is already used by another login")
     u = User(name=body.name, phone=body.phone, email=body.email,
              password_hash=hash_password(body.password), role=body.role)
     db.add(u)

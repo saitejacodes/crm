@@ -47,9 +47,15 @@ def test_member_without_plan_is_new_and_cannot_check_in(client, owner):
     assert r.status_code == 402
 
 
-def test_duplicate_phone_rejected(client, owner):
-    add_member(client, owner)
+def test_family_can_share_a_phone(client, owner):
+    a = add_member(client, owner)
     r = client.post("/api/members", headers=owner, json={"name": "Other", "phone": "9876543210"})
+    assert r.status_code == 201
+    seen = client.get(f"/api/members/phone-check?phone=9876543210&exclude_id={r.json()['id']}", headers=owner).json()
+    assert [x["id"] for x in seen] == [a["id"]]
+    # a staff login still can't reuse the owner's number
+    r = client.post("/api/users", headers=owner,
+                    json={"name": "Sita", "phone": "9000000000", "password": "staffpass1", "role": "staff"})
     assert r.status_code == 409
 
 

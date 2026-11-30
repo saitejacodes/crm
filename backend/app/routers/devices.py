@@ -1,14 +1,15 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
-from sqlalchemy import select
+from pydantic import BaseModel, Field
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from .. import device as dev
 from ..auth import STAFF, require
 from ..db import get_db
-from ..models import Device, Member, Membership, Punch, User
-from ..schemas import DeviceIn, DeviceOut
-from ..services import require_found
+from ..models import Device, DeviceUser, Member, Membership, Punch, User
+from ..schemas import DeviceIn, DeviceOut, DeviceUserOut
+from ..services import audit, require_found
 
 # ---------- what the fingerprint machine talks to (no login; identified by serial) ----------
 iclock = APIRouter(prefix="/iclock", tags=["fingerprint machine"])
@@ -23,6 +24,7 @@ def _text(s: str) -> PlainTextResponse:
 @iclock.get("/cdata")
 def handshake(SN: str = Serial, db: Session = Depends(get_db)):
     d = dev.get_device(db, SN)
+    dev.first_read_if_needed(db, d)
     db.commit()
     return _text(dev.handshake_text(d))
 
@@ -44,6 +46,8 @@ async def upload(request: Request, SN: str = Serial, table: str = "", Stamp: str
         n = dev.handle_operlog(db, d, body)
         if OpStamp or Stamp:
             d.operlog_stamp = (OpStamp or Stamp)[:20]
+    elif table in dev.TABLE_KIND:  # answer to DATA QUERY USERINFO / FINGERTMP
+        n = dev.handle_users_upload(db, d, body, table)
     db.commit()
     return _text(f"OK: {n}")
 
@@ -132,3 +136,132 @@ def needs_attention(_: User = Depends(require(*STAFF)), db: Session = Depends(ge
         if has_access and not m.templates:
             not_enrolled.append({"id": m.id, "code": m.code, "name": m.user.name, "pin": dev.pin_of(m)})
     return {"cannot_block": stuck, "not_enrolled": not_enrolled}
+
+
+# ---------- sync mode: what the app may do to the machine ----------
+
+class SyncModeIn(BaseModel):
+    mode: str = Field(pattern="^(off|add_only|full)$")
+    confirm: str | None = Field(default=None, max_length=20)
+    reason: str | None = Field(default=None, max_length=200)
+
+
+def _removal_preview(db: Session) -> tuple[list[dict], int]:
+    members = db.scalars(select(Member).options(
+        selectinload(Member.user), selectinload(Member.templates),
+        selectinload(Member.memberships).selectinload(Membership.plan))).all()
+    would, no_backup = [], 0
+    for m in members:
+        if not dev.would_remove(m):
+            continue
+        if not m.templates:
+            no_backup += 1
+            continue
+        ends = [ms.end_date for ms in m.memberships if ms.end_date]
+        why = "account switched off" if not m.user.is_active else "plan ended"
+        would.append({"member_id": m.id, "code": m.code, "name": m.user.name, "pin": m.device_pin,
+                      "end_date": max(ends) if ends else None, "why": why})
+    return would, no_backup
+
+
+def _users_read(db: Session) -> bool:
+    return db.scalar(select(DeviceUser.id).limit(1)) is not None
+
+
+@router.get("/sync-mode")
+def get_sync_mode(_: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    would, no_backup = _removal_preview(db)
+    return {"mode": dev.sync_mode(db), "users_read": _users_read(db),
+            "would_remove_today": would, "cannot_remove_no_backup": no_backup}
+
+
+@router.put("/sync-mode")
+def set_sync_mode(body: SyncModeIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    gym = dev.get_gym(db)
+    before = gym.device_sync_mode
+    if body.mode != "off":
+        active = db.scalar(select(Device.id).where(Device.is_active.is_(True)).limit(1))
+        if not active or not _users_read(db):
+            raise HTTPException(400, "Read the users from the machine first.")
+    if body.mode == "full" and (body.confirm or "").strip().upper() != "FULL":
+        raise HTTPException(400, "Type FULL to confirm.")
+    gym.device_sync_mode = body.mode
+    audit(db, user, "sync_mode_change", "gym_settings", gym.id, {"mode": before}, {"mode": body.mode}, body.reason)
+    db.flush()
+    r = dev.sweep(db) if body.mode != "off" else {}
+    db.commit()
+    return {"mode": body.mode, "sweep": r}
+
+
+# ---------- people on the machine ----------
+
+@router.post("/{device_id}/read-users")
+def read_users(device_id: int, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    d = require_found(db.get(Device, device_id), "Machine")
+    if not d.is_active:
+        raise HTTPException(400, "Add the machine first.")
+    n = dev.queue_read_users(db, d)
+    db.commit()
+    return {"queued": n}
+
+
+def _du_out(db: Session, du: DeviceUser) -> dict:
+    m = db.get(Member, du.member_id) if du.member_id else None
+    return {"id": du.id, "device_id": du.device_id, "pin": du.pin, "name": du.name, "privilege": du.privilege,
+            "has_fingerprint": du.has_fingerprint, "template_count": du.template_count,
+            "last_seen_at": du.last_seen_at, "ignored": du.ignored,
+            "member": {"id": m.id, "code": m.code, "name": m.user.name} if m else None}
+
+
+@router.get("/users", response_model=list[DeviceUserOut])
+def machine_users(show: str = Query("all", pattern="^(all|linked|unlinked)$"), q: str = Query("", max_length=60),
+                  _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    stmt = select(DeviceUser)
+    if show == "linked":
+        stmt = stmt.where(DeviceUser.member_id.is_not(None))
+    elif show == "unlinked":
+        stmt = stmt.where(DeviceUser.member_id.is_(None))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        stmt = stmt.where(or_(DeviceUser.pin.like(like), DeviceUser.name.ilike(like)))
+    rows = db.scalars(stmt.order_by(DeviceUser.device_id, DeviceUser.pin)).all()
+    rows = sorted(rows, key=lambda u: (int(u.pin) if u.pin.isdigit() else 10**9, u.pin))
+    return [_du_out(db, u) for u in rows]
+
+
+class LinkIn(BaseModel):
+    member_id: int
+
+
+class IgnoreIn(BaseModel):
+    ignored: bool
+
+
+@router.post("/users/{du_id}/link", response_model=DeviceUserOut)
+def link_user(du_id: int, body: LinkIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    du = require_found(db.get(DeviceUser, du_id), "Machine user")
+    m = require_found(db.get(Member, body.member_id), "Member")
+    before = {"member_id": du.member_id, "member_pin": m.device_pin}
+    dev.link_device_user(db, du, m)
+    audit(db, user, "machine_user_link", "device_user", du.id, before, {"member_id": m.id, "pin": du.pin})
+    db.commit()
+    return _du_out(db, du)
+
+
+@router.post("/users/{du_id}/unlink", response_model=DeviceUserOut)
+def unlink_user(du_id: int, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    du = require_found(db.get(DeviceUser, du_id), "Machine user")
+    before = {"member_id": du.member_id}
+    dev.unlink_device_user(db, du)
+    audit(db, user, "machine_user_unlink", "device_user", du.id, before, {"member_id": None})
+    db.commit()
+    return _du_out(db, du)
+
+
+@router.post("/users/{du_id}/ignore", response_model=DeviceUserOut)
+def ignore_user(du_id: int, body: IgnoreIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    du = require_found(db.get(DeviceUser, du_id), "Machine user")
+    audit(db, user, "machine_user_ignore", "device_user", du.id, {"ignored": du.ignored}, {"ignored": body.ignored})
+    du.ignored = body.ignored
+    db.commit()
+    return _du_out(db, du)

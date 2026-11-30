@@ -10,7 +10,7 @@ from ..db import get_db
 from ..models import Attendance, Member, Membership, Offer, Payment, Punch, User
 from ..schemas import GymSettingsIn, GymSettingsOut
 from ..serializers import member_out
-from ..services import get_gym, local_day_bounds, today_local
+from ..services import audit, get_gym, local_day_bounds, today_local
 
 router = APIRouter(prefix="/api", tags=["dashboard & settings"])
 
@@ -120,10 +120,16 @@ def read_settings(_: User = Depends(current_user), db: Session = Depends(get_db)
 
 
 @router.put("/settings", response_model=GymSettingsOut)
-def write_settings(body: GymSettingsIn, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def write_settings(body: GymSettingsIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     gym = get_gym(db)
-    for k, v in body.model_dump().items():
+    new = body.model_dump()
+    before = {k: getattr(gym, k) for k in new}
+    for k, v in new.items():
         setattr(gym, k, v)
+    changed = {k for k in new if before[k] != new[k]}
+    if changed:
+        audit(db, user, "settings_change", "gym_settings", gym.id,
+              {k: before[k] for k in changed}, {k: new[k] for k in changed})
     db.commit()
     return gym
 
