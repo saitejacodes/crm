@@ -97,6 +97,15 @@ def ack_all(client, text):
     assert client.post(f"/iclock/devicecmd?SN={SN}", content=body).text == "OK"
 
 
+def add_read_machine(client, owner, **kw):
+    """Add the machine and let it answer the first read (nobody on it). Only then may the app write to it."""
+    r = client.post("/api/devices", headers=owner, json={"serial": SN, **kw})
+    assert r.status_code == 201, r.text
+    client.get(f"/iclock/cdata?SN={SN}")  # handshake queues the read
+    ack_all(client, device_cmds(client))
+    return r
+
+
 def test_unknown_machine_is_ignored_until_owner_adds_it(client, owner):
     add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     assert "GET OPTION FROM: " + SN in client.get(f"/iclock/cdata?SN={SN}&options=all").text
@@ -112,7 +121,9 @@ def test_paid_member_pushed_and_punch_becomes_attendance(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     r = client.post("/api/devices", headers=owner, json={"serial": SN, "name": "Entrance"})
-    assert r.status_code == 201 and r.json()["pending_commands"] == 1
+    assert r.status_code == 201 and r.json()["pending_commands"] == 0  # nothing is written before the read
+    client.get(f"/iclock/cdata?SN={SN}")
+    ack_all(client, device_cmds(client))
     cmds = device_cmds(client)
     assert cmds.startswith("C:") and f"DATA UPDATE USERINFO PIN={m['id']}\tName=Ravi Kumar" in cmds
     ack_all(client, cmds)
@@ -141,7 +152,7 @@ def _expire(member_id):
 def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    client.post("/api/devices", headers=owner, json={"serial": SN})
+    add_read_machine(client, owner)
     ack_all(client, device_cmds(client))
     # member enrols finger at the machine; it uploads the template
     tmpl = f"FP PIN={m['id']}\tFID=6\tSize=1184\tValid=1\tTMP=TU9DS0ZJTkdFUlBSSU5U\n"
@@ -168,7 +179,7 @@ def test_expiry_removes_from_machine_and_renewal_restores_fingerprint(client, ow
 def test_upi_confirmation_enables_on_machine(client, owner, member_app):
     set_sync_mode("full")
     set_upi(client, owner)
-    client.post("/api/devices", headers=owner, json={"serial": SN})
+    add_read_machine(client, owner)
     add_member(client, owner)
     mh = login(client, "9876543210", "9876543210")
     pay = client.post("/api/me/payments", headers=mh, json={"plan_id": plan_id(client, mh), "utr": "777788889999"}).json()
@@ -180,7 +191,7 @@ def test_upi_confirmation_enables_on_machine(client, owner, member_app):
 def test_no_fingerprint_backup_means_not_removed(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    client.post("/api/devices", headers=owner, json={"serial": SN})
+    add_read_machine(client, owner)
     ack_all(client, device_cmds(client))
     _expire(m["id"])
     assert client.post("/api/devices/sync", headers=owner).json().get("needs_fingerprint_backup") == 1
@@ -192,7 +203,7 @@ def test_no_fingerprint_backup_means_not_removed(client, owner):
 def test_disabling_account_removes_from_machine(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    client.post("/api/devices", headers=owner, json={"serial": SN})
+    add_read_machine(client, owner)
     ack_all(client, device_cmds(client))
     client.post(f"/iclock/cdata?SN={SN}&table=OPERLOG", content=f"FP PIN={m['id']}\tFID=1\tSize=10\tValid=1\tTMP=QUJD\n")
     client.patch(f"/api/members/{m['id']}", headers=owner, json={"is_active": False})

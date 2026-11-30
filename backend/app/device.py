@@ -77,15 +77,54 @@ def queue(db: Session, member: Member | None, command: str, devices: list[Device
     return True
 
 
-def enable_commands(member: Member) -> list[str]:
+def enable_commands(member: Member, privilege: int = 0) -> list[str]:
     pin = pin_of(member)
-    cmds = [f"DATA UPDATE USERINFO PIN={pin}\tName={_clean(member.user.name)[:24]}\tPri=0\tPasswd=\tCard=\tGrp=1\tTZ=0000000000000000\tVerify=0"]
+    cmds = [f"DATA UPDATE USERINFO PIN={pin}\tName={_clean(member.user.name)[:24]}\tPri={privilege}\tPasswd=\tCard=\tGrp=1\tTZ=0000000000000000\tVerify=0"]
     for t in member.templates:
         table = "FINGERTMP" if t.kind == "FP" else "BIODATA"
         # a backup taken under an older machine ID must go back under the member's current one
         raw = re.sub(r"^(PIN|Pin)=[^\t]*", rf"\g<1>={pin}", t.raw)
         cmds.append(f"DATA UPDATE {table} {raw}")
     return cmds
+
+
+def device_read(db: Session, d: Device) -> bool:
+    """Has the app seen who is on this machine? Until then it writes nothing to it."""
+    return (db.scalar(select(DeviceUser.id).where(DeviceUser.device_id == d.id).limit(1)) is not None
+            or db.scalar(select(DeviceCommand.id).where(
+                DeviceCommand.device_id == d.id, DeviceCommand.command == "DATA QUERY USERINFO",
+                DeviceCommand.status == "done").limit(1)) is not None)
+
+
+def _holder(db: Session, d: Device, pin: str) -> DeviceUser | None:
+    return db.scalar(select(DeviceUser).where(DeviceUser.device_id == d.id, DeviceUser.pin == pin))
+
+
+def writable_devices(db: Session, member: Member, devices: list[Device]) -> list[Device]:
+    """Machines where writing this member's ID is safe: already read, and the ID is free there or theirs."""
+    out = []
+    for d in devices:
+        if not device_read(db, d):
+            continue
+        du = _holder(db, d, member.device_pin)
+        if du is not None and du.member_id != member.id:
+            continue
+        out.append(d)
+    return out
+
+
+def machine_privilege(db: Session, member: Member) -> int:
+    """Owner/trainer members can be machine admins; never demote or remove them."""
+    return max(db.scalars(select(DeviceUser.privilege).where(DeviceUser.member_id == member.id)), default=0) or 0
+
+
+def cancel_member_commands(db: Session, member: Member) -> int:
+    """The member's machine ID changed or moved: anything still waiting under the old ID must never go out."""
+    rows = db.scalars(select(DeviceCommand).where(
+        DeviceCommand.member_id == member.id, DeviceCommand.status.in_(("pending", "sent")))).all()
+    for c in rows:
+        c.status, c.return_code = "failed", "replaced"
+    return len(rows)
 
 
 def should_have_access(member: Member) -> bool:
@@ -103,21 +142,22 @@ def sync_member(db: Session, member: Member, devices: list[Device] | None = None
         return "sync_off"  # don't touch device_enabled: going live later must still push these members
     if not member.device_pin:
         return "no_pin"
-    # never write over, or delete, someone else who holds this ID on the machine
-    taken = set(db.scalars(select(DeviceUser.device_id).where(
-        DeviceUser.pin == member.device_pin, or_(DeviceUser.member_id.is_(None), DeviceUser.member_id != member.id))))
-    devices = [d for d in devices if d.id not in taken]
+    # never write over, or delete, someone else who holds this ID, or a machine we haven't read yet
+    devices = writable_devices(db, member, devices)
     if not devices:
         return "pin_taken"
     want = should_have_access(member)
+    pri = machine_privilege(db, member)
     if want and member.device_enabled is not True:
-        for c in enable_commands(member):
+        for c in enable_commands(member, pri):
             queue(db, member, c, devices, mode)
         member.device_enabled = True
         return "enabled"
     if not want and member.device_enabled is True:
         if mode != "full":
             return "kept_add_only"
+        if pri > 0:
+            return "machine_admin"  # an admin on the machine (owner, trainer): the app never removes them
         if not member.templates:
             # Deleting now would wipe a fingerprint we can't restore; keep them and flag it.
             return "needs_fingerprint_backup"
@@ -147,16 +187,25 @@ def sweep(db: Session) -> dict:
 
 
 def push_all_members(db: Session, device: Device) -> int:
-    """New machine: load every paid-up member onto it (not while sync is off)."""
-    if sync_mode(db) == "off":
+    """Put every paid-up member who isn't on this machine yet onto it. Only after the machine has been
+    read, only where their ID is free, never while sync is off, never twice."""
+    mode = sync_mode(db)
+    if mode == "off" or not device.is_active or not device_read(db, device):
         return 0
+    waiting = set(db.scalars(select(DeviceCommand.member_id).where(
+        DeviceCommand.device_id == device.id, DeviceCommand.status.in_(("pending", "sent")),
+        DeviceCommand.command.like("DATA UPDATE USERINFO%"))))
     n = 0
     for m in db.scalars(select(Member)):
-        if should_have_access(m) and m.device_pin:
-            for c in enable_commands(m):
-                queue(db, m, c, [device])
-            m.device_enabled = True
-            n += 1
+        if not (m.device_pin and should_have_access(m)) or m.id in waiting:
+            continue
+        du = _holder(db, device, m.device_pin)
+        if du is not None:
+            continue  # already theirs on the machine, or someone else's ID: leave it
+        for c in enable_commands(m, machine_privilege(db, m)):
+            queue(db, m, c, [device], mode)
+        m.device_enabled = True
+        n += 1
     return n
 
 
@@ -364,6 +413,8 @@ def link_device_user(db: Session, du: DeviceUser, member: Member) -> None:
                                  f"Give {other.user.name} a new machine ID first.")
     for old in db.scalars(select(DeviceUser).where(DeviceUser.member_id == member.id, DeviceUser.id != du.id)):
         old.member_id = None
+    if member.device_pin != du.pin:
+        cancel_member_commands(db, member)
     member.device_pin = du.pin
     member.device_enabled = True
     du.member_id, du.ignored = member.id, False
@@ -381,6 +432,7 @@ def unlink_device_user(db: Session, du: DeviceUser) -> Member | None:
     du.member_id = None
     if m is None or m.device_pin != du.pin:
         return None
+    cancel_member_commands(db, m)
     m.device_pin, m.device_enabled = None, None
     db.flush()
     m.device_pin = next_device_pin(db)
@@ -436,6 +488,14 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
         code = fields.get("Return", "")[:20]
         c.return_code = code
         c.status = "done" if code.lstrip("-").isdigit() and int(code) >= 0 else "failed"
+        if c.status == "done" and c.command == "DATA QUERY USERINFO":
+            db.flush()
+            push_all_members(db, d)  # read finished: now it's safe to add who is missing
+        elif c.status == "done" and c.command.startswith("DATA DELETE USERINFO") and c.member_id:
+            pin = _kv(c.command.split(" ", 3)[-1]).get("PIN")
+            for du in db.scalars(select(DeviceUser).where(DeviceUser.device_id == d.id, DeviceUser.pin == pin,
+                                                         DeviceUser.member_id == c.member_id)):
+                db.delete(du)  # they are off the machine now; keep our copy of the machine true
         n += 1
     return n
 

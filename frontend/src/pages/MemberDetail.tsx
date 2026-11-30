@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
 import MemberPicker from "../components/MemberPicker";
 import RenewModal from "../components/RenewModal";
+import { useSharedPhone } from "../components/SharedPhone";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useDocTitle, useToast } from "../ui";
 import { reminderText } from "./Dashboard";
@@ -15,7 +16,7 @@ export default function MemberDetail() {
   const toast = useToast();
   const staff = user?.role === "owner" || user?.role === "staff";
   const owner = user?.role === "owner";
-  const [tool, setTool] = useState<null | "end" | "left" | "merge-pick" | Member>(null);
+  const [tool, setTool] = useState<null | "end" | "left" | "back" | "merge-pick" | Member>(null);
   const { data: m, error, reload } = useApi<Member>(`/api/members/${id}`);
   const { data: memberships, reload: reloadMs } = useApi<Membership[]>(`/api/members/${id}/memberships`);
   const { data: payments, reload: reloadPay } = useApi<Payment[]>(staff ? `/api/members/${id}/payments` : null);
@@ -37,13 +38,6 @@ export default function MemberDetail() {
   const monthVisits = visits?.filter((v) => v.day.startsWith(month)).length ?? 0;
   const inToday = visits?.some((v) => v.day === todayISO());
 
-  async function bringBack() {
-    try {
-      await api(`/api/members/${m!.id}/back`, { method: "POST" });
-      toast(`${m!.name} is back.`);
-      reload();
-    } catch (e) { toast((e as Error).message); }
-  }
   const afterTool = (msg: string) => { setTool(null); toast(msg); reload(); reloadMs(); reloadPay(); reloadVisits(); };
 
   async function checkIn() {
@@ -76,7 +70,7 @@ export default function MemberDetail() {
             <div className="flex w-full flex-wrap justify-center gap-x-4 gap-y-1 border-t border-[#eceeea] pt-3 text-sm">
               {m.status !== "new" && <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("end")}>Change paid-till date</button>}
               {m.is_active ? <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("left")}>Member left</button>
-                : <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={bringBack}>Bring back</button>}
+                : <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("back")}>Bring back</button>}
               <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("merge-pick")}>Added twice? Merge</button>
             </div>
           )}
@@ -131,6 +125,7 @@ export default function MemberDetail() {
         onDone={(msg) => { setRenew(false); toast(msg); reload(); reloadMs(); reloadPay(); }} />}
       {tool === "end" && <EndDateModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
       {tool === "left" && <LeftModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
+      {tool === "back" && <BackModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
       {tool === "merge-pick" && <MemberPicker title="Merge with" sub={`The other record of ${m.name}. Its payments and visits move here.`} exclude={m.id}
         onClose={() => setTool(null)} onPick={(o) => setTool(o)} />}
       {tool && typeof tool === "object" && <MergeModal m={m} other={tool} onClose={() => setTool(null)} onDone={afterTool} />}
@@ -147,6 +142,7 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
   });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const shared = useSharedPhone(m.id);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -164,8 +160,9 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
       <form onSubmit={submit} className="space-y-3.5">
         <div className="grid grid-cols-2 gap-3">
           <Field label="Full name"><input className="input" value={f.name} onChange={set("name")} /></Field>
-          <Field label="Mobile number"><input className="input" value={f.phone} onChange={set("phone")} inputMode="tel" /></Field>
+          <Field label="Mobile number"><input className="input" value={f.phone} onChange={set("phone")} onBlur={() => shared.check(f.phone)} inputMode="tel" /></Field>
         </div>
+        {shared.note}
         <Field label="Emergency contact"><input className="input" value={f.emergency_contact} onChange={set("emergency_contact")} placeholder="Name and number" /></Field>
         <Field label="Address"><input className="input" value={f.address} onChange={set("address")} /></Field>
         <Field label="Trainer">
@@ -227,6 +224,23 @@ function LeftModal({ m, onClose, onDone }: ToolProps) {
         <Field label="Why"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. moved to another city" minLength={3} maxLength={200} required /></Field>
         <ErrorText>{err}</ErrorText>
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" variant="red" busy={busy}>Mark as left</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function BackModal({ m, onClose, onDone }: ToolProps) {
+  const [reason, setReason] = useState("");
+  const { err, busy, submit } = useSubmit(async () => {
+    await api(`/api/members/${m.id}/back`, { body: { reason } });
+    return `${m.name} is back.`;
+  }, onDone);
+  return (
+    <Modal title={`Bring ${m.name} back?`} sub="They show in the members list again. Record a payment to give them a plan." onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <Field label="Why"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. rejoined, marked left by mistake" minLength={3} maxLength={200} required /></Field>
+        <ErrorText>{err}</ErrorText>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" busy={busy}>Bring back</Button></div>
       </form>
     </Modal>
   );

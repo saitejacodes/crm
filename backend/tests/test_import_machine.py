@@ -35,6 +35,15 @@ def machine(client, owner, users=""):
     return r
 
 
+def on_machine_with_finger(client, owner, m):
+    """Machine read (empty), the paid member pushed and confirmed, then their finger enrolled at it."""
+    machine(client, owner)
+    ack_all(client, device_cmds(client))  # the read: nobody there, so the member is pushed
+    ack_all(client, device_cmds(client))  # the push
+    fp = f"FP PIN={m['device_pin']}\tFID=1\tSize=8\tValid=1\tTMP=QUJD\n"
+    assert client.post(f"/iclock/cdata?SN={SN}&table=OPERLOG", content=fp).text.startswith("OK")
+
+
 def users_text(*people):
     return "".join(f"USER PIN={pin}\tName={name}\tPri={pri}\tPasswd=\tCard=\tGrp=1\n" for pin, name, pri in people)
 
@@ -63,8 +72,7 @@ def test_off_mode_only_reads_the_machine(client, owner):
 def test_held_delete_is_never_sent_after_mode_drops(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    machine(client, owner, f"FP PIN={m['device_pin']}\tFID=1\tSize=8\tValid=1\tTMP=QUJD\n")
-    ack_all(client, device_cmds(client))
+    on_machine_with_finger(client, owner, m)
     _expire(m["id"])
     client.post("/api/devices/sync", headers=owner)  # queues the DELETE
     set_sync_mode("add_only")
@@ -105,7 +113,7 @@ def test_going_live_needs_the_machine_read_and_full_needs_the_word(client, owner
 def test_preview_lists_who_full_mode_would_remove(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    machine(client, owner, f"FP PIN={m['device_pin']}\tFID=1\tSize=8\tValid=1\tTMP=QUJD\n")
+    on_machine_with_finger(client, owner, m)
     set_sync_mode("off")
     _expire(m["id"])
     p = client.get("/api/devices/sync-mode", headers=owner).json()
@@ -221,7 +229,7 @@ def test_import_adds_members_with_no_money_and_no_login(client, owner):
     assert r.status_code == 200, r.text
     assert r.json()["added"] == 2
     ms = {m["name"]: m for m in client.get("/api/members", headers=owner).json()}
-    ravi, sita = ms["RAVI KUMAR"], ms["Sita Devi"]
+    ravi, sita = ms["Ravi Kumar"], ms["Sita Devi"]
     assert ravi["source"] == "import" and ravi["device_pin"] == "12" and ravi["end_date"] == str(till)
     assert ravi["status"] == "active" and sita["status"] == "expired"
     assert sita["device_pin"] == "13"  # given after the IDs in the file
@@ -316,7 +324,8 @@ def test_member_left_and_back(client, owner):
     assert client.post(f"/api/members/{m['id']}/left", headers=owner, json={}).status_code == 422
     r = client.post(f"/api/members/{m['id']}/left", headers=owner, json={"reason": "moved city"})
     assert r.json()["is_active"] is False
-    assert client.post(f"/api/members/{m['id']}/back", headers=owner).json()["is_active"] is True
+    assert client.post(f"/api/members/{m['id']}/back", headers=owner, json={}).status_code == 422
+    assert client.post(f"/api/members/{m['id']}/back", headers=owner, json={"reason": "came back"}).json()["is_active"] is True
     assert audits("member_left")[0].reason == "moved city" and len(audits("member_back")) == 1
 
 
@@ -392,8 +401,97 @@ def test_someone_else_holding_the_machine_id_is_never_overwritten(client, owner)
     assert "PIN=1" not in device_cmds(client)
     clash = client.get("/api/devices/go-live", headers=owner).json()["id_clashes"]
     assert [(c["member_id"], c["machine_name"]) for c in clash] == [(m["id"], "ADMIN")]
-    r = client.post(f"/api/members/{m['id']}/new-machine-id", headers=owner)
+    r = client.post(f"/api/members/{m['id']}/new-machine-id", headers=owner,
+                    json={"reason": "admin holds 1"})
     assert r.json()["device_pin"] == "2"
     assert "DATA UPDATE USERINFO PIN=2" in device_cmds(client)
     assert client.get("/api/devices/go-live", headers=owner).json()["id_clashes"] == []
     assert len(audits("machine_id_change")) == 1
+
+
+def test_nothing_is_written_to_a_machine_that_was_not_read(client, owner):
+    set_sync_mode("full")
+    add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    client.post("/api/devices", headers=owner, json={"serial": SN})
+    client.post("/api/devices/sync", headers=owner)
+    with SessionLocal() as db:
+        assert db.scalars(select(DeviceCommand.command)).all() == []  # not even before the handshake
+
+
+def test_an_old_delete_never_follows_a_new_machine_id(client, owner):
+    set_sync_mode("full")
+    m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    on_machine_with_finger(client, owner, m)
+    _expire(m["id"])
+    client.post("/api/devices/sync", headers=owner)  # DELETE for the old ID waits
+    r = client.post(f"/api/members/{m['id']}/new-machine-id", headers=owner, json={"reason": "typo"})
+    assert r.status_code == 200
+    old = m["device_pin"]
+    assert f"PIN={old}" not in device_cmds(client)
+    with SessionLocal() as db:
+        c = db.scalar(select(DeviceCommand).where(DeviceCommand.command.like("DATA DELETE%")))
+        assert (c.status, c.return_code) == ("failed", "replaced")
+
+
+def test_machine_admins_keep_their_rights_and_are_never_removed(client, owner):
+    set_sync_mode("full")
+    m = add_member(client, owner, name="Ravi Kumar", plan_id=plan_id(client, owner), payment_method="cash")
+    machine(client, owner, users_text((m["device_pin"], "RAVI", 14)) +
+            f"FP PIN={m['device_pin']}\tFID=1\tSize=8\tValid=1\tTMP=QUJD\n")
+    ack_all(client, device_cmds(client))
+    with SessionLocal() as db:
+        assert db.scalar(select(DeviceUser.member_id)) == m["id"]
+    _expire(m["id"])
+    assert client.post("/api/devices/sync", headers=owner).json().get("machine_admin") == 1
+    assert "DATA DELETE" not in device_cmds(client)
+
+
+def test_switching_on_puts_paid_members_on_the_machine(client, owner):
+    m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    machine(client, owner)
+    ack_all(client, device_cmds(client))  # read while off: nothing written
+    assert "DATA UPDATE" not in device_cmds(client)
+    r = client.put("/api/devices/sync-mode", headers=owner, json={"mode": "add_only"})
+    assert r.status_code == 200 and r.json()["sweep"].get("enabled") == 1, r.text
+    assert f"DATA UPDATE USERINFO PIN={m['device_pin']}" in device_cmds(client)
+
+
+def _commit(client, owner, csv, **kw):
+    return client.post("/api/import/commit", headers=owner, json={"filename": "r.csv", "content_b64": b64(csv), **kw})
+
+
+def test_reimport_keeps_a_corrected_end_date_and_can_change_the_machine_id(client, owner):
+    till = ddmmyyyy(T + timedelta(days=20))
+    assert _commit(client, owner, _register(["Ravi Kumar", "9876543210", "12", "Monthly", till, ""])).status_code == 200
+    with SessionLocal() as db:
+        mid = db.scalar(select(Member.id))
+    fixed = T + timedelta(days=40)
+    r = client.post(f"/api/members/{mid}/end-date", headers=owner, json={"paid_till": fixed.isoformat(), "reason": "paid cash"})
+    assert r.status_code == 200, r.text
+    again = _register(["Ravi Kumar", "9876543210", "15", "Monthly", till, ""])
+    rows = client.post("/api/import/check", headers=owner, json={"filename": "r.csv", "content_b64": b64(again)}).json()["rows"]
+    assert "Machine ID changes from 12 to 15" in rows[0]["warnings"]
+    assert any("already corrected" in w for w in rows[0]["warnings"])
+    assert _commit(client, owner, again).status_code == 200
+    got = client.get(f"/api/members/{mid}", headers=owner).json()
+    assert got["device_pin"] == "15" and got["end_date"] == fixed.isoformat()
+    a = audits("import_update")
+    assert len(a) == 1 and a[0].before["machine_id"] == "12" and a[0].after["machine_id"] == "15"
+
+
+def test_skip_errors_saves_only_the_good_rows(client, owner):
+    till = ddmmyyyy(T + timedelta(days=20))
+    csv = _register(["Ravi Kumar", "9876543210", "", "Monthly", till, ""], ["Bad", "123", "", "Monthly", till, ""])
+    assert _commit(client, owner, csv).status_code == 400
+    r = _commit(client, owner, csv, skip_errors=True)
+    assert r.status_code == 200 and (r.json()["added"], r.json()["skipped"], r.json()["need_fingerprint"]) == (1, 1, 1)
+
+
+def test_downgrade_refuses_to_lose_machine_and_audit_data(client, owner):
+    from app.db import engine
+    add_member(client, owner)
+    machine(client, owner, users_text(("57", "OLD MEMBER", 0)))
+    with engine.connect() as conn:
+        with pytest.raises(RuntimeError, match="Can't undo migration 0003"):
+            command.downgrade(manage.alembic_config(conn), "0002")
+        conn.rollback()

@@ -636,6 +636,7 @@ function machineRoute(M_: string, b1: string, b2: string, b3: string, q: URLSear
 
 function ownerTool(m: M, tool: string, b: Body): unknown {
   const reason = String(b.reason ?? "").trim();
+  if ((tool === "new-machine-id" || tool === "back") && reason.length < 3) fail(422, "reason: write a few words");
   if (tool === "new-machine-id") { for (const x of db.du) if (x.member_id === m.id) x.member_id = null; m.pin = null; m.device_enabled = null; m.pin = nextPin(); syncDevice(m); return memberOut(m); }
   if (tool === "merge") fail(501, "Merging isn't in the demo. In the real app it moves payments and visits and switches the duplicate off.");
   if (tool !== "back" && reason.length < 3) fail(422, "reason: write a few words");
@@ -720,12 +721,13 @@ function importRoute(b1: string, b: Body): unknown {
   if (b1 === "template.csv") return "name*,phone*,machine_user_id,plan*,paid_till*,joined_on,sex,father_or_husband_name,dob,height_cm,weight_kg,address,preferred_timing,purpose,last_amount_paid,notes\nRavi Kumar,9876543210,12,Monthly,31-12-2026,01-06-2025,M,Suresh Kumar,15-08-1995,172,70,Almasguda,6-7 am,Weight loss,1000,";
   const chk = importCheck(b);
   if (b1 === "check") return chk;
-  if (chk.totals.errors) fail(400, "Fix the rows marked in red first. Nothing was saved.");
+  if (chk.totals.errors && !b.skip_errors) fail(400, "Fix the rows marked in red first. Nothing was saved.");
   let added = 0, updated = 0, linked = 0;
-  for (const r of [...chk.rows].sort((x, y) => Number(!x.machine_user_id) - Number(!y.machine_user_id))) {
+  const good = chk.rows.filter((r) => !r.errors.length);
+  for (const r of [...good].sort((x, y) => Number(!x.machine_user_id) - Number(!y.machine_user_id))) {
     const p = planOf(r.plan_id!);
     let m: M;
-    if (r.member_id) { m = memberById(r.member_id); if (r.machine_user_id && !m.pin) m.pin = r.machine_user_id; updated++; }
+    if (r.member_id) { m = memberById(r.member_id); if (r.machine_user_id && m.pin !== r.machine_user_id) { m.pin = r.machine_user_id; m.device_enabled = null; } updated++; }
     else {
       const nu: U = { id: nid(), name: r.name, phone: r.phone, email: null, pw: "!", role: "member", is_active: true };
       db.users.push(nu);
@@ -743,5 +745,6 @@ function importRoute(b1: string, b: Body): unknown {
     if (du) { du.member_id = m.id; m.device_enabled = true; m.fp = m.fp || du.fp; linked++; }
     syncDevice(m);
   }
-  return { added, updated, linked_to_machine: linked };
+  const need_fingerprint = good.filter((r) => !(r.member_id ? memberById(r.member_id) : db.members.find((x) => x.pin === r.machine_user_id))?.fp).length;
+  return { added, updated, linked_to_machine: linked, skipped: chk.rows.length - good.length, need_fingerprint };
 }

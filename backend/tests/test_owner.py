@@ -6,7 +6,7 @@ from app.models import DeviceCommand
 from app.services import now_utc
 from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id, set_upi
-from test_offers_device import SN, ack_all, device_cmds
+from test_offers_device import SN, ack_all, add_read_machine, device_cmds
 
 
 def test_password_change_ends_other_logins(client, owner):
@@ -87,12 +87,12 @@ def test_machine_survives_odd_input(client, owner):
 def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
     set_sync_mode("full")
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    client.post("/api/devices", headers=owner, json={"serial": SN, "name": "Entrance"})
+    add_read_machine(client, owner, name="Entrance")
     first = device_cmds(client)
     assert "USERINFO" in first
     assert device_cmds(client) == "OK"  # nothing new while it is in flight
     with SessionLocal() as db:  # the machine rebooted and never confirmed
-        for c in db.query(DeviceCommand):
+        for c in db.query(DeviceCommand).filter_by(status="sent"):
             c.sent_at = now_utc() - timedelta(minutes=11)
         db.commit()
     again = device_cmds(client)
@@ -102,7 +102,7 @@ def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
     client.patch(f"/api/members/{m['id']}", headers=owner, json={"is_active": False})
     with SessionLocal() as db:
         db.add(DeviceCommand(device_id=1, member_id=m["id"], command="DATA DELETE USERINFO PIN=1", status="pending"))
-        old = db.query(DeviceCommand).order_by(DeviceCommand.id).first()
+        old = db.query(DeviceCommand).filter(DeviceCommand.command.like("DATA UPDATE USERINFO%")).first()
         old.status, old.sent_at = "sent", now_utc() - timedelta(minutes=11)
         db.commit()
     out = device_cmds(client)

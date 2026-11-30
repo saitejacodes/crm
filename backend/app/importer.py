@@ -114,7 +114,9 @@ def parse_phone(v) -> str:
 
 
 def clean_name(v) -> str:
-    return " ".join(str(v or "").split())[:120]
+    s = " ".join(str(v or "").split())[:120]
+    # registers are often all capitals; leave mixed case ("McDonald", "D'Souza") as written
+    return s.title() if s.isupper() or s.islower() else s
 
 
 def _text(v, n: int) -> str | None:
@@ -229,6 +231,7 @@ class Row:
     warnings: list[str] = field(default_factory=list)
     action: str = "add"  # add | update
     member_id: int | None = None
+    keep_dates: bool = False  # the owner already corrected this member's end date in the app
     machine_name: str | None = None
 
 

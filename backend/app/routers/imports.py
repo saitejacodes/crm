@@ -2,6 +2,7 @@
 import csv
 import io
 from collections import Counter
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -14,7 +15,7 @@ from .. import device as dev
 from ..auth import require
 from ..db import get_db
 from ..importer import MAX_ROWS, TEMPLATE_COLUMNS, FileProblem, Row, parse_row, read_file
-from ..models import DeviceUser, Member, Membership, Plan, User
+from ..models import AuditLog, DeviceUser, Member, Membership, Plan, User
 from ..services import add_member, audit, now_utc, period_start, today_local
 
 router = APIRouter(prefix="/api/import", tags=["bring in members"])
@@ -44,6 +45,7 @@ class ImportIn(BaseModel):
     filename: str | None = Field(default=None, max_length=200)
     content_b64: str | None = None
     rows: list[ImportRowIn] | None = Field(default=None, max_length=MAX_ROWS)
+    skip_errors: bool = False  # save the good rows, leave the ones in red out
 
 
 def _raw_rows(body: ImportIn) -> list[dict]:
@@ -71,7 +73,9 @@ def _check(db: Session, raw_rows: list[dict]) -> tuple[list[Row], bool]:
     machine = {}
     for du in db.scalars(select(DeviceUser)):
         machine.setdefault(du.pin, du)
-    machine_read = bool(machine)
+    machine_read = bool(machine) or any(dev.device_read(db, d) for d in dev.active_devices(db))
+    corrected = set(db.scalars(select(AuditLog.entity_id).where(AuditLog.action == "end_date_change")))
+    corrected |= set(db.scalars(select(Membership.member_id).where(Membership.source == "adjustment")))
     pins_in_file = Counter(r.machine_user_id for r in rows if r.machine_user_id)
     phones_in_file = Counter(r.phone for r in rows if r.phone)
     seen_people = Counter((r.phone, r.name.lower()) for r in rows if r.phone and r.name)
@@ -91,15 +95,23 @@ def _check(db: Session, raw_rows: list[dict]) -> tuple[list[Row], bool]:
             m = existing or same_person
             if m is not None:
                 r.action, r.member_id = "update", m.id
-                if r.machine_user_id and m.device_pin and m.device_pin != r.machine_user_id and m.device_pin in machine:
-                    r.errors.append(f"{m.user.name} ({m.code}) already has machine ID {m.device_pin}")
+                if r.machine_user_id and m.device_pin and m.device_pin != r.machine_user_id:
+                    if m.device_pin in machine:
+                        r.errors.append(f"{m.user.name} ({m.code}) already has machine ID {m.device_pin} on the machine")
+                    else:
+                        r.warnings.append(f"Machine ID changes from {m.device_pin} to {r.machine_user_id}")
+                if m.id in corrected:
+                    r.keep_dates = True
+                    r.warnings.append("Paid till not changed: you already corrected their end date in the app")
         if r.phone and (phones_in_file[r.phone] > 1 or phone_count[r.phone] > (1 if r.action == "update" else 0)):
             r.warnings.append("Shares this phone with another member (family?)")
         if r.paid_till:
-            if r.paid_till < today:
-                r.warnings.append("Plan already ended: will show as expired")
-            elif r.paid_till > today.replace(year=today.year + 2):
+            if r.paid_till < today - timedelta(days=183):
+                r.warnings.append("Plan ended more than 6 months ago: will show as expired")
+            elif r.paid_till > today + timedelta(days=800):
                 r.errors.append("Paid till is more than 2 years away. Check the date")
+            elif r.paid_till > today + timedelta(days=396):
+                r.warnings.append("Paid till is more than a year away. Check the date")
         if r.joined_on and r.paid_till and r.joined_on > r.paid_till:
             r.errors.append("Joined on is after paid till")
         if r.machine_user_id and machine_read:
@@ -152,12 +164,22 @@ def _set_paid_till(db: Session, m: Member, r: Row) -> None:
                       discount=0, status="active", source="import"))
 
 
+def _snapshot(m: Member) -> dict:
+    return {"name": m.user.name, "phone": m.user.phone, "machine_id": m.device_pin,
+            "paid_till": max((ms.end_date for ms in m.memberships if ms.status == "active" and ms.end_date), default=None)}
+
+
 @router.post("/commit")
 def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     rows, machine_read = _check(db, _raw_rows(body))
-    if any(r.errors for r in rows):
+    bad = [r for r in rows if r.errors]
+    if bad and not body.skip_errors:
         raise HTTPException(400, jsonable_encoder({"message": "Fix the rows marked in red first. Nothing was saved.",
                                                    **_out(rows, machine_read)}))
+    rows = [r for r in rows if not r.errors]
+    if not rows:
+        raise HTTPException(400, "Every row has a mistake. Nothing was saved.")
+    before: dict[int, dict] = {}
     now = now_utc()
     added, updated = [], []
     pins_given = {r.machine_user_id for r in rows if r.machine_user_id}
@@ -165,13 +187,18 @@ def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session =
     for r in sorted(rows, key=lambda r: (not r.machine_user_id, r.row)):
         if r.action == "update":
             m = db.get(Member, r.member_id)
+            before[m.id] = _snapshot(m)
             m.user.name, m.user.phone = r.name, r.phone
             for k, v in r.extra.items():
                 setattr(m, k, v)  # only what the file filled in
             if r.joined_on:
                 m.joined_on = r.joined_on
-            if r.machine_user_id and not m.device_pin:
-                m.device_pin = r.machine_user_id
+            if r.machine_user_id and m.device_pin != r.machine_user_id:
+                # the check allowed this only when the old ID isn't on the machine
+                dev.cancel_member_commands(db, m)
+                for du in db.scalars(select(DeviceUser).where(DeviceUser.member_id == m.id)):
+                    du.member_id = None
+                m.device_pin, m.device_enabled = r.machine_user_id, None
             m.imported_at = now
             updated.append(m)
         else:
@@ -186,7 +213,8 @@ def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session =
             added.append(m)
         db.flush()
         db.refresh(m)
-        _set_paid_till(db, m, r)
+        if not r.keep_dates:
+            _set_paid_till(db, m, r)
     db.flush()
     linked = 0
     devices = dev.active_devices(db)
@@ -199,7 +227,14 @@ def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session =
                 dev.link_device_user(db, du, m)
                 linked += 1
         dev.sync_member(db, m, devices)
-    summary = {"added": len(added), "updated": len(updated), "linked_to_machine": linked}
+    for m in updated:
+        db.refresh(m)
+        after = _snapshot(m)
+        if after != before[m.id]:
+            audit(db, user, "import_update", "member", m.id, before[m.id], after)
+    need_finger = sum(1 for m in added + updated if not m.templates)
+    summary = {"added": len(added), "updated": len(updated), "linked_to_machine": linked,
+               "skipped": len(bad), "need_fingerprint": need_finger}
     audit(db, user, "import", "member", None, None, {**summary, "file": body.filename or "typed in"})
     db.commit()
     return summary

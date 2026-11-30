@@ -198,6 +198,8 @@ function MachineUsers({ onChange }: { onChange: () => void }) {
         : u.ignored ? <Button size="sm" variant="ghost" onClick={() => call(u, "ignore", { ignored: false })}>Undo</Button>
         : <>
           <Button size="sm" onClick={() => setLinking(u)}>Match to member</Button>
+          {u.privilege === 0 && <Link to={`/members/import?pin=${encodeURIComponent(u.pin)}&name=${encodeURIComponent(u.name ?? "")}`}
+            className="inline-flex min-h-[44px] items-center rounded-md px-3 text-sm font-semibold text-ink hover:bg-chalk hover:text-ink">Add as member</Link>}
           <Button size="sm" variant="ghost" onClick={() => call(u, "ignore", { ignored: true }, "Marked as not a member. They stay on the machine.")}>Not a member</Button>
         </>}
     </div>

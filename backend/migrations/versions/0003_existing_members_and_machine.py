@@ -78,7 +78,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    shared = op.get_bind().execute(sa.text("SELECT phone FROM users GROUP BY phone HAVING COUNT(*) > 1")).first()
+    bind = op.get_bind()
+    # Going back would silently lose who is on the machine, the audit trail, imported plans and machine IDs
+    # that differ from the member number. Refuse instead.
+    checks = (
+        ("SELECT 1 FROM device_users LIMIT 1", "the machine's user list has been read"),
+        ("SELECT 1 FROM audit_log LIMIT 1", "the audit log has entries"),
+        ("SELECT 1 FROM gym_settings WHERE device_sync_mode <> 'off' LIMIT 1", "machine sync is switched on"),
+        ("SELECT 1 FROM memberships WHERE source = 'import' LIMIT 1", "members were brought in from the register"),
+        ("SELECT 1 FROM members WHERE device_pin IS NOT NULL AND device_pin <> CAST(id AS VARCHAR(20)) LIMIT 1",
+         "some machine IDs differ from the member number"),
+    )
+    for sql, why in checks:
+        if bind.execute(sa.text(sql)).first():
+            raise RuntimeError(f"Can't undo migration 0003: {why}. Restore a backup instead.")
+    shared = bind.execute(sa.text("SELECT phone FROM users GROUP BY phone HAVING COUNT(*) > 1")).first()
     if shared:
         raise RuntimeError(f"Members share a phone ({shared[0]}); the old schema needs unique phones. "
                            "Change those phones first.")

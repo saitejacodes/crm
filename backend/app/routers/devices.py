@@ -167,7 +167,9 @@ def _removal_preview(db: Session) -> tuple[list[dict], int]:
 
 
 def _users_read(db: Session) -> bool:
-    return db.scalar(select(DeviceUser.id).limit(1)) is not None
+    """Every approved machine has been read (and there is at least one)."""
+    devices = dev.active_devices(db)
+    return bool(devices) and all(dev.device_read(db, d) for d in devices)
 
 
 @router.get("/sync-mode")
@@ -181,10 +183,8 @@ def get_sync_mode(_: User = Depends(require("owner")), db: Session = Depends(get
 def set_sync_mode(body: SyncModeIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     gym = dev.get_gym(db)
     before = gym.device_sync_mode
-    if body.mode != "off":
-        active = db.scalar(select(Device.id).where(Device.is_active.is_(True)).limit(1))
-        if not active or not _users_read(db):
-            raise HTTPException(400, "Read the users from the machine first.")
+    if body.mode != "off" and not _users_read(db):
+        raise HTTPException(400, "Read the users from the machine first.")
     if body.mode == "full" and (body.confirm or "").strip().upper() != "FULL":
         raise HTTPException(400, "Type FULL to confirm.")
     gym.device_sync_mode = body.mode

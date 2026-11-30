@@ -44,7 +44,7 @@ export default function GoLive() {
 
   async function newId(id: number, name: string) {
     try {
-      const m = await api<{ device_pin: string }>(`/api/members/${id}/new-machine-id`, { method: "POST" });
+      const m = await api<{ device_pin: string }>(`/api/members/${id}/new-machine-id`, { body: { reason: "Their ID is held by someone else on the machine" } });
       toast(`${name} now has machine ID ${m.device_pin}.`);
       reload();
     } catch (e) { toast((e as Error).message); }

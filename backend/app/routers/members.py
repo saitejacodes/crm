@@ -16,7 +16,7 @@ from ..schemas import (
     AdmissionOut, AttendanceOut, DeskPaymentIn, MemberCreate, MemberOut, MembershipOut, MemberUpdate,
     PaymentOut, WorkoutIn, WorkoutOut,
 )
-from ..device import sync_member
+from ..device import cancel_member_commands, sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..services import (
@@ -295,17 +295,19 @@ def change_end_date(member_id: int, body: EndDateIn, owner: User = Depends(requi
 
 
 @router.post("/{member_id}/new-machine-id", response_model=MemberOut)
-def new_machine_id(member_id: int, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def new_machine_id(member_id: int, body: ReasonIn, owner: User = Depends(require("owner")),
+                   db: Session = Depends(get_db)):
     """Their machine ID belongs to someone else on the machine. Give them a free one; nothing on the
     machine is changed until the sync mode allows adding."""
     m = _owner_member(db, member_id)
     old = m.device_pin
+    cancel_member_commands(db, m)  # nothing still waiting under the old ID may reach the machine
     for du in db.scalars(select(DeviceUser).where(DeviceUser.member_id == m.id)):
         du.member_id = None
     m.device_pin, m.device_enabled = None, None
     db.flush()
     m.device_pin = next_device_pin(db)
-    audit(db, owner, "machine_id_change", "member", m.id, {"pin": old}, {"pin": m.device_pin})
+    audit(db, owner, "machine_id_change", "member", m.id, {"pin": old}, {"pin": m.device_pin}, body.reason)
     db.flush()
     sync_member(db, m)
     db.commit()
@@ -328,12 +330,13 @@ def member_left(member_id: int, body: ReasonIn, owner: User = Depends(require("o
 
 
 @router.post("/{member_id}/back", response_model=MemberOut)
-def member_back(member_id: int, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def member_back(member_id: int, body: ReasonIn, owner: User = Depends(require("owner")),
+                db: Session = Depends(get_db)):
     m = _owner_member(db, member_id)
     if m.user.is_active:
         raise HTTPException(400, "Already active.")
     m.user.is_active = True
-    audit(db, owner, "member_back", "member", m.id, {"is_active": False}, {"is_active": True})
+    audit(db, owner, "member_back", "member", m.id, {"is_active": False}, {"is_active": True}, body.reason)
     db.flush()
     sync_member(db, m)
     db.commit()
@@ -356,6 +359,10 @@ def merge_members(member_id: int, body: MergeIn, owner: User = Depends(require("
     if body.phone_from == "other":
         keep.user.phone = other.user.phone
     pin = keep.device_pin if body.machine_id_from == "this" else other.device_pin
+    # commands still waiting under either old ID must never reach the machine
+    cancel_member_commands(db, other)
+    if pin != keep.device_pin:
+        cancel_member_commands(db, keep)
     for model in (Membership, Payment, Punch, DeviceCommand):
         for row in db.scalars(select(model).where(model.member_id == other.id)):
             row.member_id = keep.id

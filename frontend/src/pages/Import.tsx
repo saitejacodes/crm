@@ -1,5 +1,5 @@
 import { useMemo, useState, type ChangeEvent } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, downloadFile, fmtDate, IS_DEMO, type ImportCheck, type ImportRow, type Plan } from "../api";
 import { useApi } from "../hooks";
 import { Button, Empty, ErrorText, Field, PageTitle, Panel, Segmented } from "../ui";
@@ -16,15 +16,28 @@ function toBase64(file: File): Promise<string> {
   });
 }
 
+type Done = { added: number; updated: number; linked_to_machine: number; skipped: number; need_fingerprint: number };
+
+/** "Add as member" on the Machine page lands here with the machine ID and name filled in. */
+function fromMachine(sp: URLSearchParams): Typed | null {
+  const pin = sp.get("pin");
+  if (!pin) return null;
+  const raw = (sp.get("name") ?? "").trim();
+  const name = raw === raw.toUpperCase() ? raw.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : raw;
+  return { ...blank(), name, machine_user_id: pin };
+}
+
 export default function Import() {
   const nav = useNavigate();
+  const [sp] = useSearchParams();
   const { data: plans } = useApi<Plan[]>("/api/plans");
-  const [how, setHow] = useState<"file" | "type">("file");
+  const pre = fromMachine(sp);
+  const [how, setHow] = useState<"file" | "type">(pre ? "type" : "file");
   const [payload, setPayload] = useState<Record<string, unknown> | null>(null);
   const [check, setCheck] = useState<ImportCheck | null>(null);
   const [only, setOnly] = useState<"problems" | "all">("problems");
-  const [typed, setTyped] = useState<Typed[]>([blank()]);
-  const [done, setDone] = useState<{ added: number; updated: number; linked_to_machine: number } | null>(null);
+  const [typed, setTyped] = useState<Typed[]>([pre ?? blank()]);
+  const [done, setDone] = useState<Done | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -42,10 +55,10 @@ export default function Import() {
     if (f.size > 2_000_000) { setErr("The file is too big. Keep it under 2 MB (save just the members sheet)."); return; }
     try { await runCheck({ filename: f.name, content_b64: await toBase64(f) }); } catch (x) { setErr((x as Error).message); }
   }
-  async function save() {
+  async function save(skipErrors = false) {
     if (!payload) return;
     setBusy(true); setErr("");
-    try { setDone(await api("/api/import/commit", { body: payload })); setCheck(null); }
+    try { setDone(await api("/api/import/commit", { body: { ...payload, skip_errors: skipErrors } })); setCheck(null); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   const setRow = (i: number, k: keyof Typed) => (e: { target: { value: string } }) =>
@@ -59,7 +72,9 @@ export default function Import() {
           <strong>{done.added}</strong> added, <strong>{done.updated}</strong> updated
           {done.linked_to_machine > 0 && <>, <strong>{done.linked_to_machine}</strong> matched to people already on the machine</>}.
         </p>
+        {done.skipped > 0 && <p className="mt-1 text-[#a51f30]">{done.skipped} {done.skipped === 1 ? "row with a mistake was" : "rows with mistakes were"} left out. Fix them and bring them in again.</p>}
         <p className="mt-1 text-muted">Their plans run till the date you gave. No money is recorded for them, so this month's collection is unchanged.</p>
+        {done.need_fingerprint > 0 && <p className="mt-1 text-muted">{done.need_fingerprint} of them have no fingerprint saved here yet. They can keep using the machine; the app saves it once the machine sends it.</p>}
         <div className="mt-4 flex flex-wrap gap-2">
           <Button onClick={() => nav("/members")}>See members</Button>
           <Button variant="line" onClick={() => nav("/machine/go-live")}>Go-live checklist</Button>
@@ -136,7 +151,7 @@ export default function Import() {
 
 function CheckResult({ check, only, setOnly, busy, onSave, onBack, typed }: {
   check: ImportCheck; only: "problems" | "all"; setOnly: (v: "problems" | "all") => void;
-  busy: boolean; onSave: () => void; onBack: () => void; typed: boolean;
+  busy: boolean; onSave: (skipErrors: boolean) => void; onBack: () => void; typed: boolean;
 }) {
   const t = check.totals;
   const rows = useMemo(() => check.rows.filter((r) => only === "all" || r.errors.length || r.warnings.length), [check, only]);
@@ -150,13 +165,14 @@ function CheckResult({ check, only, setOnly, busy, onSave, onBack, typed }: {
         </p>
         {!check.machine_read && <p className="text-sm text-muted">The machine hasn't been read yet, so machine IDs aren't checked against it.</p>}
         {ok ? <p className="text-sm text-muted">Yellow notes are just for you to look at. They don't stop saving.</p>
-          : <p className="text-sm text-[#a51f30]">Fix the rows in red {typed ? "above" : "in the file and choose it again"}. Nothing is saved until every row is right.</p>}
+          : <p className="text-sm text-[#a51f30]">Fix the rows in red {typed ? "above" : "in the file and choose it again"}, or save only the good rows.</p>}
         <Segmented label="Show" value={only} onChange={setOnly}
           options={[{ value: "problems", label: `Needs a look ${check.rows.filter((r) => r.errors.length || r.warnings.length).length}` }, { value: "all", label: `All ${t.rows}` }]} />
       </div>
       {rows.length ? rows.map((r) => <RowLine key={r.row} r={r} typed={typed} />) : <Empty>Every row looks right.</Empty>}
       <div className="flex flex-wrap gap-2 border-t border-[#eceeea] px-5 py-4">
-        <Button onClick={onSave} busy={busy} disabled={!ok}>Save {t.add + t.update} {t.add + t.update === 1 ? "member" : "members"}</Button>
+        <Button onClick={() => onSave(false)} busy={busy} disabled={!ok || t.add + t.update === 0}>Save {t.add + t.update} {t.add + t.update === 1 ? "member" : "members"}</Button>
+        {!ok && t.add + t.update > 0 && <Button variant="line" onClick={() => onSave(true)} busy={busy}>Save the {t.add + t.update} good {t.add + t.update === 1 ? "row" : "rows"}, leave out the red</Button>}
         <Button variant="ghost" onClick={onBack}>{typed ? "Edit the rows" : "Choose another file"}</Button>
       </div>
     </Panel>
