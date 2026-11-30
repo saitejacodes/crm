@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
@@ -9,7 +11,7 @@ from ..auth import STAFF, require
 from ..db import get_db
 from ..models import Device, DeviceUser, Member, Membership, Punch, User
 from ..schemas import DeviceIn, DeviceOut, DeviceUserOut
-from ..services import audit, require_found
+from ..services import audit, local_day_bounds, require_found, today_local
 
 # ---------- what the fingerprint machine talks to (no login; identified by serial) ----------
 iclock = APIRouter(prefix="/iclock", tags=["fingerprint machine"])
@@ -265,3 +267,65 @@ def ignore_user(du_id: int, body: IgnoreIn, user: User = Depends(require("owner"
     du.ignored = body.ignored
     db.commit()
     return _du_out(db, du)
+
+
+# ---------- going live: is the app's list the same as the machine's? ----------
+
+def _all_members(db: Session) -> list[Member]:
+    return list(db.scalars(select(Member).options(
+        selectinload(Member.user), selectinload(Member.templates),
+        selectinload(Member.memberships).selectinload(Membership.plan))))
+
+
+@router.get("/go-live")
+def go_live(_: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """The checklist before letting the app add (and later remove) people on the machine."""
+    devices = list(db.scalars(select(Device).where(Device.is_active.is_(True))))
+    users = list(db.scalars(select(DeviceUser)))
+    on_machine = {u.pin for u in users}
+    members = _all_members(db)
+    paid = [m for m in members if dev.should_have_access(m)]
+    would, no_backup = _removal_preview(db)
+    return {
+        "mode": dev.sync_mode(db),
+        "machine_added": bool(devices),
+        "machine_online": any(dev.device_summary(db, d)["online"] for d in devices),
+        "users_read": bool(users),
+        "users_on_machine": len(users),
+        "unlinked_on_machine": sum(u.member_id is None and not u.ignored for u in users),
+        "members": len(members),
+        "imported": sum(m.source == "import" for m in members),
+        "paid_now": len(paid),
+        "paid_not_on_machine": [{"id": m.id, "code": m.code, "name": m.user.name, "pin": m.device_pin}
+                                for m in paid if m.device_pin not in on_machine][:200],
+        "would_add": sum(1 for m in paid if m.device_pin and m.device_pin not in on_machine),
+        "would_remove_today": would,
+        "cannot_remove_no_backup": no_backup,
+    }
+
+
+@router.get("/mismatch")
+def mismatch(day: date | None = None, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """For one day: who punched without being known to the app, and who got in on an ended plan."""
+    day = day or today_local()
+    start, end = local_day_bounds(day)
+    punches = list(db.scalars(select(Punch).where(Punch.punched_at >= start, Punch.punched_at < end)
+                              .order_by(Punch.punched_at)))
+    names = {u.pin: u.name for u in db.scalars(select(DeviceUser))}
+    unknown: dict[str, dict] = {}
+    expired: dict[int, dict] = {}
+    for p in punches:
+        if p.member_id is None:
+            u = unknown.setdefault(p.pin, {"pin": p.pin, "machine_name": names.get(p.pin), "punches": 0,
+                                           "first": p.punched_at, "last": p.punched_at})
+            u["punches"] += 1
+            u["last"] = p.punched_at
+        elif p.result in ("expired", "disabled"):
+            m = db.get(Member, p.member_id)
+            e = expired.setdefault(m.id, {"member_id": m.id, "code": m.code, "name": m.user.name, "pin": p.pin,
+                                          "why": "account switched off" if p.result == "disabled" else "plan ended",
+                                          "punches": 0, "last": p.punched_at})
+            e["punches"] += 1
+            e["last"] = p.punched_at
+    return {"day": day, "punches": len(punches), "unknown_on_machine": list(unknown.values()),
+            "got_in_without_plan": list(expired.values())}

@@ -1,10 +1,17 @@
+from datetime import date, timedelta
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..auth import STAFF, STAFF_TRAINER, hash_password, require
 from ..db import get_db
-from ..models import Attendance, Member, Membership, Payment, Plan, User, WorkoutPlan
+from ..models import (
+    Attendance, DeviceCommand, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
+    WorkoutPlan,
+)
 from ..schemas import (
     AdmissionOut, AttendanceOut, DeskPaymentIn, MemberCreate, MemberOut, MembershipOut, MemberUpdate,
     PaymentOut, WorkoutIn, WorkoutOut,
@@ -12,7 +19,9 @@ from ..schemas import (
 from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
-from ..services import add_member, audit, get_gym, mark_verified, now_utc, require_found, today_local
+from ..services import (
+    add_member, audit, get_gym, mark_verified, member_status, now_utc, require_found, to_local, today_local,
+)
 
 router = APIRouter(prefix="/api/members", tags=["members"])
 
@@ -227,3 +236,135 @@ def put_workout(member_id: int, body: WorkoutIn, user: User = Depends(require(*S
     db.commit()
     return workout_out(db, member_id)
 
+
+
+# ---------------- owner tools: fix what the register got wrong (all audited) ----------------
+
+Reason = Field(min_length=3, max_length=200)
+
+
+class EndDateIn(BaseModel):
+    paid_till: date
+    reason: str = Reason
+
+
+class ReasonIn(BaseModel):
+    reason: str = Reason
+
+
+class MergeIn(BaseModel):
+    other_id: int
+    name_from: Literal["this", "other"] = "this"
+    phone_from: Literal["this", "other"] = "this"
+    machine_id_from: Literal["this", "other"] = "this"
+    reason: str = Reason
+
+
+def _owner_member(db: Session, member_id: int) -> Member:
+    return require_found(db.get(Member, member_id), "Member")
+
+
+@router.post("/{member_id}/end-date", response_model=MemberOut)
+def change_end_date(member_id: int, body: EndDateIn, owner: User = Depends(require("owner")),
+                    db: Session = Depends(get_db)):
+    """Set the paid-till date by hand. Imported and earlier hand-set periods are edited in place; a
+    paid period is never stretched: the extra days are added as their own period with no money."""
+    m = _owner_member(db, member_id)
+    active = [ms for ms in m.memberships if ms.status == "active" and ms.end_date]
+    if not active:
+        raise HTTPException(400, "No plan yet. Record a payment, or bring them in from the register.")
+    last = max(active, key=lambda x: (x.end_date, x.id))
+    old_end = member_status(m)["end_date"] or last.end_date
+    new = body.paid_till
+    if new > today_local() + timedelta(days=800):
+        raise HTTPException(400, "That date is more than 2 years away.")
+    if new < last.start_date:
+        raise HTTPException(400, f"Can't be before this period started ({last.start_date:%d-%m-%Y}).")
+    if last.source in ("import", "adjustment") or new < last.end_date:
+        last.end_date = new
+    elif new > last.end_date:
+        db.add(Membership(member_id=m.id, plan_id=last.plan_id, start_date=last.end_date + timedelta(days=1),
+                          end_date=new, amount=0, discount=0, status="active", source="adjustment"))
+    audit(db, owner, "end_date_change", "member", m.id, {"paid_till": old_end}, {"paid_till": new}, body.reason)
+    db.flush()
+    db.refresh(m)
+    sync_member(db, m)
+    db.commit()
+    return member_out(m, get_gym(db).expiry_alert_days)
+
+
+@router.post("/{member_id}/left", response_model=MemberOut)
+def member_left(member_id: int, body: ReasonIn, owner: User = Depends(require("owner")),
+                db: Session = Depends(get_db)):
+    """They stopped coming. Kept on record; nothing is deleted."""
+    m = _owner_member(db, member_id)
+    if not m.user.is_active:
+        raise HTTPException(400, "Already marked as left.")
+    m.user.is_active = False
+    audit(db, owner, "member_left", "member", m.id, {"is_active": True}, {"is_active": False}, body.reason)
+    db.flush()
+    sync_member(db, m)
+    db.commit()
+    return member_out(m, get_gym(db).expiry_alert_days)
+
+
+@router.post("/{member_id}/back", response_model=MemberOut)
+def member_back(member_id: int, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    m = _owner_member(db, member_id)
+    if m.user.is_active:
+        raise HTTPException(400, "Already active.")
+    m.user.is_active = True
+    audit(db, owner, "member_back", "member", m.id, {"is_active": False}, {"is_active": True})
+    db.flush()
+    sync_member(db, m)
+    db.commit()
+    return member_out(m, get_gym(db).expiry_alert_days)
+
+
+@router.post("/{member_id}/merge", response_model=MemberOut)
+def merge_members(member_id: int, body: MergeIn, owner: User = Depends(require("owner")),
+                  db: Session = Depends(get_db)):
+    """The same person was added twice. Everything moves to this member; the other is switched off with a
+    note, never deleted. Nobody is removed from the machine."""
+    keep, other = _owner_member(db, member_id), _owner_member(db, body.other_id)
+    if keep.id == other.id:
+        raise HTTPException(400, "Pick a different member to merge.")
+    before = {"keep": {"code": keep.code, "name": keep.user.name, "phone": keep.user.phone, "pin": keep.device_pin},
+              "other": {"code": other.code, "name": other.user.name, "phone": other.user.phone,
+                        "pin": other.device_pin}}
+    if body.name_from == "other":
+        keep.user.name = other.user.name
+    if body.phone_from == "other":
+        keep.user.phone = other.user.phone
+    pin = keep.device_pin if body.machine_id_from == "this" else other.device_pin
+    for model in (Membership, Payment, Punch, DeviceCommand):
+        for row in db.scalars(select(model).where(model.member_id == other.id)):
+            row.member_id = keep.id
+    days = set(db.scalars(select(Attendance.day).where(Attendance.member_id == keep.id)))
+    for a in db.scalars(select(Attendance).where(Attendance.member_id == other.id)):
+        if a.day not in days:  # a same-day duplicate stays on the switched-off record
+            a.member_id = keep.id
+    fids = set(db.scalars(select(FingerTemplate.fid).where(FingerTemplate.member_id == keep.id)))
+    for t in db.scalars(select(FingerTemplate).where(FingerTemplate.member_id == other.id)):
+        if t.fid not in fids:
+            t.member_id = keep.id
+    if db.scalar(select(WorkoutPlan.id).where(WorkoutPlan.member_id == keep.id)) is None:
+        for w in db.scalars(select(WorkoutPlan).where(WorkoutPlan.member_id == other.id)):
+            w.member_id = keep.id
+    # one machine ID for the kept member; the other ID stays on the machine as an unlinked user
+    other.device_pin, other.device_enabled = None, None
+    db.flush()
+    keep.device_pin = pin
+    for du in db.scalars(select(DeviceUser).where(DeviceUser.member_id.in_((keep.id, other.id)))):
+        du.member_id = keep.id if du.pin == pin else None
+    other.user.is_active = False
+    note = f"Merged into {keep.code} on {to_local(now_utc()):%d-%m-%Y}: {body.reason}"
+    other.notes = f"{other.notes} · {note}" if other.notes else note
+    audit(db, owner, "member_merge", "member", keep.id, before,
+          {"kept": keep.code, "switched_off": other.code, "name": keep.user.name, "phone": keep.user.phone,
+           "pin": pin}, body.reason)
+    db.flush()
+    db.refresh(keep)
+    sync_member(db, keep)
+    db.commit()
+    return member_out(keep, get_gym(db).expiry_alert_days)

@@ -16,7 +16,6 @@ os.environ.pop("ENV", None)
 os.environ.pop("MEMBER_APP_ENABLED", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from alembic import command  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import manage, ratelimit  # noqa: E402
@@ -41,8 +40,8 @@ def fresh_db() -> None:
             shutil.copy(_DB, _template)
         shutil.copy(_template, _DB)
         return
-    with engine.begin() as conn:
-        command.downgrade(manage.alembic_config(conn), "base")
+    with engine.begin() as conn:  # a clean slate (downgrade would refuse data the old schema can't hold)
+        conn.exec_driver_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
     manage.init()
 
 

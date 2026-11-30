@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..auth import STAFF, current_user, require
 from ..config import settings
 from ..db import get_db
-from ..models import Attendance, Member, Membership, Offer, Payment, Punch, User
+from ..models import Attendance, Device, Member, Membership, Offer, Payment, Punch, User
 from ..schemas import GymSettingsIn, GymSettingsOut
 from ..serializers import member_out
 from ..services import audit, get_gym, local_day_bounds, today_local
@@ -52,7 +52,7 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         "pending_payments": pending_payments,
         "expiring": [o.model_dump(mode="json") for o in expiring[:50]],
         "recently_expired": [o.model_dump(mode="json") for o in recently_expired[:50]],
-        "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t)),
+        "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t) and m.source != "import"),
         # joined (usually via the QR form), no plan yet and no UPI payment waiting; newest first
         "new_joins": [o.model_dump(mode="json") for o in sorted(
             (o for o in outs if o.status == "new" and o.id not in paying), key=lambda o: (o.joined_on, o.id), reverse=True)[:20]],
@@ -96,6 +96,8 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         blocked_out.append({"member_id": m.id, "name": m.user.name, "code": m.code, "phone": m.user.phone,
                             "at": p.punched_at.isoformat()})
     data["blocked_punches_today"] = blocked_out
+    data["machine"] = {"sync_mode": get_gym(db).device_sync_mode,
+                       "has_device": db.scalar(select(Device.id).where(Device.is_active.is_(True)).limit(1)) is not None}
     data["running_offers"] = [
         {"id": o.id, "name": o.name, "ends_on": o.ends_on.isoformat(), "code": o.code}
         for o in db.scalars(select(Offer).where(Offer.is_active.is_(True), Offer.starts_on <= t, Offer.ends_on >= t))
