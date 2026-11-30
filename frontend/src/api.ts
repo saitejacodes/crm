@@ -49,7 +49,28 @@ export interface Admission {
   member_id: number; code: string; name: string; phone: string; guardian_name: string | null; dob: string | null;
   qualification: string | null; purpose: string | null; preferred_timings: string | null; address: string | null;
   gender: string | null; height_cm: number | null; weight_kg: number | null; photo: string | null; signature: string | null;
-  joined_on: string; terms_accepted_at: string | null;
+  joined_on: string; terms_accepted_at: string | null; signed_name: string | null; emergency_contact: string | null;
+  health_note: string | null;
+}
+export interface PublicPlan { id: number; name: string; duration_days: number; price: number; offer_price: number | null; offer_name: string | null }
+export interface PublicJoin {
+  gym_name: string; logo: string; timings: string; plans: PublicPlan[]; terms: { version: number; text: string };
+  state: "open" | "submitted"; expires_at: string; seconds_left: number;
+}
+export type JoinState = "open" | "submitted" | "approved" | "rejected" | "cancelled" | "expired";
+export interface PhoneMatch { member_id: number; code: string; name: string; status: MemberStatus; end_date: string | null }
+export interface JoinRequest {
+  id: number; request_no: number; state: JoinState; seconds_left: number; created_at: string; expires_at: string;
+  submitted_at: string | null; member_id: number | null; reject_reason: string | null;
+  name: string | null; phone: string | null; gender: "male" | "female" | null; dob: string | null; guardian_name: string | null;
+  address: string | null; height_cm: number | null; weight_kg: number | null; qualification: string | null; purpose: string | null;
+  preferred_timings: "Morning" | "Evening" | null; emergency_contact_name: string | null; emergency_contact_phone: string | null;
+  preferred_plan_id: number | null; preferred_plan: string | null; utr: string | null; health_note: string | null;
+  signed_name: string | null; terms_version_id: number | null;
+  warnings: { phone_match?: PhoneMatch[]; utr_used?: string; name_vs_signature?: string };
+}
+export interface Approved {
+  member: Member; receipt_no: string; machine_user_id: string; sync_mode: SyncMode; valid_till: string | null; amount: number;
 }
 export interface GymSettings { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number }
 
@@ -84,7 +105,7 @@ export const IS_DEMO = import.meta.env.VITE_DEMO === "1";
 /** Link inside the "new member" QR. The demo build uses hash routes. */
 export const joinUrl = (token: string) => {
   const t = encodeURIComponent(token);
-  return IS_DEMO ? `${location.origin}${location.pathname}#/join?t=${t}` : `${location.origin}/join?t=${t}`;
+  return IS_DEMO ? `${location.origin}${location.pathname}#/join/${t}` : `${location.origin}/join/${t}`;
 };
 
 export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { fmtDate, type Member } from "../api";
 import { useAuth } from "../auth";
-import AddMemberModal from "../components/AddMemberModal";
+import AddMemberSheet from "../components/AddMemberSheet";
 import { useApi } from "../hooks";
 import { Button, Empty, PageTitle, Segmented, Spinner, StatusPill, useToast } from "../ui";
 
@@ -83,7 +83,7 @@ export default function Members() {
           {!rows.length && <Empty>{data.length ? "No members match. Clear the search or tap All." : "No members yet. Add a member, or bring in the ones you already have."}</Empty>}
         </div>
       )}
-      {adding && <AddMemberModal onClose={() => { setAdding(false); reload(); }} />}
+      {adding && <AddMemberSheet onClose={(changed) => { setAdding(false); if (changed) reload(); }} />}
     </div>
   );
 }

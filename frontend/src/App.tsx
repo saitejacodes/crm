@@ -29,7 +29,7 @@ export default function App() {
   const { user, loading } = useAuth();
   const loc = useLocation();
   // the admission form opens from a QR on the new member's own phone: no login needed
-  if (loc.pathname === "/join") return <Suspense fallback={<Spinner />}><Join /></Suspense>;
+  if (loc.pathname.startsWith("/join/")) return <Suspense fallback={<Spinner />}><Routes><Route path="/join/:token" element={<Join />} /></Routes></Suspense>;
   if (loading) return <Spinner />;
   if (!user) {
     return (

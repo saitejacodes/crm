@@ -49,6 +49,35 @@ export default function Settings() {
           <div className="h-display text-[22px] font-semibold">{f.upi_id}</div>
         </div>
       </div>
+      <TermsBox />
     </div>
+  );
+}
+
+/** The rules every new member accepts on the join form. Saving makes a new version; nobody's agreement changes. */
+function TermsBox() {
+  const toast = useToast();
+  const { data, reload } = useApi<{ version: number; text: string }>("/api/settings/terms");
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  useEffect(() => { if (data) setText(data.text); }, [data]);
+  if (!data || text === null) return null;
+  async function save() {
+    setBusy(true); setErr("");
+    try {
+      const r = await api<{ version: number }>("/api/settings/terms", { method: "PUT", body: { text } });
+      toast(r.version === data!.version ? "No change." : "Terms saved. New members will see these.");
+      reload();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <Panel title="Terms & conditions (English only)" aside={`Version ${data.version}`} className="mt-6">
+      <p className="mb-3 text-sm text-muted">Copied from your paper form. Please check every line. One rule per line.</p>
+      <label htmlFor="terms" className="sr-only">Terms and conditions</label>
+      <textarea id="terms" className="input min-h-[280px] text-[15px] leading-snug" value={text} onChange={(e) => setText(e.target.value)} />
+      <ErrorText>{err}</ErrorText>
+      <Button className="mt-3" busy={busy} disabled={text.trim() === data.text} onClick={save}>Save terms</Button>
+    </Panel>
   );
 }

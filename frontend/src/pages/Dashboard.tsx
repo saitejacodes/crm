@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, fmtDate, fmtTime, GYM_TZ, gymHour, inr, whatsappLink, type Member } from "../api";
 import { useAuth } from "../auth";
-import AddMemberModal from "../components/AddMemberModal";
+import AddMemberSheet from "../components/AddMemberSheet";
 import FindMember from "../components/FindMember";
 import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
@@ -12,7 +12,8 @@ import type { Payment } from "../api";
 interface Dash {
   gym_name: string; total_members: number; checkins_today: number; pending_payments: number; new_this_month: number;
   counts: Record<"active" | "expiring" | "expired" | "new", number>;
-  expiring: Member[]; recently_expired: Member[]; new_joins: Member[];
+  expiring: Member[]; recently_expired: Member[];
+  waiting_approval: { id: number; name: string; phone: string; submitted_at: string; preferred_plan: string | null }[];
   revenue_by_month?: { month: string; amount: number }[]; revenue_this_month?: number; revenue_today?: number;
   attendance_14d: { day: string; count: number }[];
   blocked_punches_today: { member_id: number; name: string; code: string; phone: string; at: string }[];
@@ -37,8 +38,7 @@ export default function Dashboard() {
   const toast = useToast();
   const { data, error, reload } = useApi<Dash>("/api/dashboard");
   const { data: pending, reload: reloadPending } = useApi<Payment[]>("/api/payments?status=pending&limit=50");
-  const [adding, setAdding] = useState(false);
-  const [starting, setStarting] = useState<Member | null>(null);
+  const [adding, setAdding] = useState<true | number | false>(false); // true = new QR, number = a waiting form
   const [busyId, setBusyId] = useState<number | null>(null);
 
   async function act(p: Payment, ok: boolean) {
@@ -80,16 +80,17 @@ export default function Dashboard() {
         </Link>
       )}
 
-      {data.new_joins.length > 0 && (
-        <Panel title="New joins" aside="Filled the form, no plan yet" pad={false}>
-          {data.new_joins.map((m) => (
-            <div key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
-              <Link to={`/members/${m.id}`} className="min-w-[160px] flex-1 text-ink hover:text-ink">
-                <span className="block font-semibold">{m.name} <span className="font-normal text-muted">{m.code}</span></span>
-                <span className="block text-sm text-muted">{m.phone} · joined {fmtDate(m.joined_on)}{m.admission_done ? "" : " · no form"}</span>
-              </Link>
-              <Button size="sm" onClick={() => setStarting(m)}>Start plan</Button>
-            </div>
+      {data.waiting_approval.length > 0 && (
+        <Panel title="Waiting for approval" aside="From the QR form" pad={false}>
+          {data.waiting_approval.map((w) => (
+            <button key={w.id} onClick={() => setAdding(w.id)}
+              className="flex min-h-[56px] w-full flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#eceeea] px-5 py-3 text-left last:border-b-0 hover:bg-[#fafbf9]">
+              <span className="min-w-[160px] flex-1">
+                <span className="block font-semibold">{w.name}</span>
+                <span className="block text-sm text-muted">{w.phone} · sent at {fmtTime(w.submitted_at)}{w.preferred_plan ? ` · wants ${w.preferred_plan}` : ""}</span>
+              </span>
+              <span className="font-semibold text-plate-blue">Check and approve</span>
+            </button>
           ))}
         </Panel>
       )}
@@ -192,9 +193,8 @@ export default function Dashboard() {
         </div>
       </details>
 
-      {adding && <AddMemberModal onClose={() => { setAdding(false); reload(); }} />}
-      {starting && <RenewModal member={starting} onClose={() => setStarting(null)}
-        onDone={(msg) => { setStarting(null); toast(msg); reload(); }} />}
+      {adding !== false && <AddMemberSheet requestId={adding === true ? undefined : adding}
+        onClose={(changed) => { setAdding(false); if (changed) reload(); }} />}
     </div>
   );
 }

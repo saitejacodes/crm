@@ -16,6 +16,7 @@ export default function AdmissionCard({ a }: { a: Admission }) {
     ["Qualification", a.qualification ?? "—"],
     ["Date of joining", fmtDate(a.joined_on)],
     ["Address", a.address ?? "—"],
+    ...(a.emergency_contact ? [["Emergency contact", a.emergency_contact] as [string, string]] : []),
   ];
   return (
     <div className="space-y-4">
@@ -25,8 +26,20 @@ export default function AdmissionCard({ a }: { a: Admission }) {
         </dl>
         {a.photo && <img src={a.photo} alt={`${a.name}'s photo`} className="h-[110px] w-[90px] flex-none rounded-md border border-line object-cover" />}
       </div>
+      {a.health_note && (
+        <div className="rounded-md bg-chalk px-3 py-2">
+          <div className="text-[13px] text-muted">Health (private)</div>
+          <div className="break-words">{a.health_note}</div>
+        </div>
+      )}
       <div className="flex flex-wrap items-end justify-between gap-3 border-t border-[#eceeea] pt-3">
         <div className="text-sm text-muted">Agreed to the gym rules on {fmtDate(a.terms_accepted_at)}</div>
+        {a.signed_name && !a.signature && (
+          <figure className="text-center">
+            <div className="px-2 font-serif text-[20px] italic">{a.signed_name}</div>
+            <figcaption className="border-t border-[#b7bdb9] pt-0.5 text-[12px] text-muted">Signed by typing their name</figcaption>
+          </figure>
+        )}
         {a.signature && (
           <figure className="text-center">
             <img src={a.signature} alt="Signature" className="h-[56px] w-[150px] object-contain" />

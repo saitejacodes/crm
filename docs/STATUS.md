@@ -9,10 +9,79 @@
 |---|---|---|
 | 0. Audit | Done | `0c9e6d0`, `72bd023` |
 | 1. Foundations | Done | `1f655af` |
-| 2. Existing members + machine | Done (checker review running) | `47e6257`, `b0dc7ae`, `d792852` |
-| 3. QR add member with approval | Next | — |
+| 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
+| 3. QR add member with approval | Done (checker review next) | `24916f1` + screens |
+| 4. Renewals, receipts, money | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 3 report: add a member by QR, with owner approval
+
+### What changed
+- **Nobody becomes a member until you approve.** "Add member" shows a QR. The visitor fills the form on their own phone. You see their details, take the money, and tap "Approve & add member".
+- **One QR per visitor.**
+  - Each QR is a new random link that works for 20 minutes. Only a hash of it is stored.
+  - A new QR cancels the previous unfilled one. Unfilled links are deleted after a week.
+  - After you approve or reject, the link stops working.
+- **The visitor's form** (`/join/<link>`):
+  - It's in English, Telugu or Hindi. The rules always show in English.
+  - Name, mobile and sex are required. Everything else is optional, so it's quick to fill.
+  - A typed name replaces the drawn signature. The selfie is left off until photo storage exists.
+  - After sending, they see "Show this screen at the reception" with a request number. They can tap "Edit my details" until you decide.
+  - The form shows a clear message for an expired link or no internet, and keeps what they typed.
+- **Your screen:**
+  - The QR has a 20:00 countdown. You can make a new QR, show or copy the link, or share it on WhatsApp.
+  - "Fill it myself" is for visitors without a smartphone.
+  - When they send the form, your phone beeps and the approve view opens.
+- **Approve view:**
+  - Edit name, mobile, sex, date of birth and address.
+  - If the phone already belongs to a member, it says "Renew Ravi instead?" with one tap. Families sharing a phone can still be added as new members.
+  - Pick the plan (offers already applied), UPI or cash, and the transaction ID.
+  - The start date can go back up to a month.
+  - Owner only: a custom price with a reason.
+  - It shows "Valid till … · ₹…", then Approve or Reject (asks why).
+- **After approval:** "Sneha is a member now (M0011). Ask them to put a finger on the machine: User ID 31." If the machine is read-only, it says to add that ID by hand. It shows "Fingerprint saved" when the machine sends it.
+- **Approval is one step:** member, payment, receipt, machine queue and audit row are saved together or not at all.
+- **Today:** a "Waiting for approval" card, plus a badge on the Today tab.
+- **Settings:** the terms are editable. Each save makes a new version, so you always know which text a member agreed to. If the rules change while someone is filling the form, they're asked to read them again.
+- **The member's admission card** shows the typed signature and emergency contact. It also shows the health note, labelled "Health (private)": owner only, trainers don't see it.
+- **Duplicate UTR message:** "This transaction ID was already used for Ravi Kumar on 12 Nov 2026."
+- **Audit:** `join_approve`, `join_reject`, `join_cancel`, `terms_change`.
+- **Migration 0004:**
+  - Adds the `join_requests` and `terms_versions` tables (version 1 = the 13 rules from the paper form).
+  - Adds 3 member columns.
+  - Undoing it refuses if any form was filled in.
+
+### How it was tested
+- 119 backend tests pass on SQLite. The Postgres run is in the notes below.
+- 20 new tests cover:
+  - the token is hashed and single-use
+  - 20-minute expiry
+  - the old-link purge
+  - the public page leaks nothing
+  - validation, including `<` `>`
+  - rate limits
+  - approve creates everything
+  - **approve rolls back fully** if the receipt step fails
+  - renewing on a matching phone
+  - shared family phones
+  - the UTR message
+  - custom price owner-only
+  - the machine queue by sync mode
+  - terms versions
+- Migration 0004: upgrade → downgrade → upgrade on a copy of the audit database (8 members, unchanged).
+- Demo at 360px:
+  - Today shows the waiting card and badge.
+  - Approve shows the success screen with User ID 31.
+  - New QR, then "pretend a visitor filled it", opens the approve view.
+  - The visitor page: typed a name, switched to Telugu (the name was kept), sent it, and got the Telugu thank-you screen.
+
+### Notes
+- The Telugu and Hindi wording is my first draft. Someone must check it before launch.
+- Rate limits are still kept in the server's memory. That works on one server; Prompt 7 moves them to the database.
+- `PUBLIC_BASE_URL` isn't set up yet. The QR uses the address the owner's browser is on, so the owner must open the real site, not a preview link.
 
 ---
 
@@ -220,12 +289,17 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 
 - Staff can't use the new owner tools (import, go-live, merge, end date). That's on purpose for now.
 - Member-app text and screens are untouched.
+- Prompt 3:
+  - Trainers never see the health note. There's no trainer view of it.
+  - A new QR cancels only that person's own unfilled QR. There are no staff-wide rules.
+  - There are no limits on what staff may approve. Staff can approve; only the custom price is owner-only.
+  - The "Send welcome on WhatsApp" button moves to Prompt 6.
 
 ---
 
 ## What I need from you
 
-**Needed for Prompt 2 (the next one):**
+**Needed before go-live:**
 
 1. **The Excel or register of current members.** Even 5 sample rows (fake numbers are fine) are enough to match the import template. For each member I need:
    - name
@@ -254,3 +328,15 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 14. **Re-importing the register:** if you already corrected someone's paid-till date in the app, a second import leaves that date alone and tells you. OK, or should the register win?
 15. **Do machine IDs ever start with 0** (like 007)? The app keeps them exactly as written, so 007 and 7 are different people.
 16. **Reasons:** "Bring back" and "Give a new machine ID" now need a short reason, like "Member left". Should changing the machine sync mode need one too? (It's optional now.)
+
+### From Prompt 3 (QR add member)
+17. **Selfie:** skip the photo on the form until photo storage is set up? (Default: skipped.)
+18. **Signature:** OK to replace the drawn signature with "type your full name"? (Default: typed name.)
+19. **Start date:** how far back may you date a joining? (Default: up to 31 days.)
+20. **Editing:** may a visitor keep editing their details until you decide, or only for 20 minutes? (Default: until you decide.)
+21. **Required fields:** only name, mobile and sex are required on the form, so it's quick. Should date of birth, address or father's name be required too?
+22. **Translations:** who checks the Telugu and Hindi before launch?
+23. **Terms:** please send the full terms. Lines 8–15 were partly hidden in the photo. You can also paste them into Settings yourself.
+24. **Extras:** do you want these now?
+    - a logo upload in Settings (today it uses the SV logo file)
+    - a fixed public web address for the QR (planned for Prompt 9)

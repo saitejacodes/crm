@@ -2,10 +2,15 @@
    It follows the same rules: stacked renewals, offers (best discount wins, codes, new-members-only),
    owner-only custom price, rotating check-in code, fingerprint add/remove with saved templates. */
 import { ApiError } from "../api";
+import { TERMS } from "../terms";
 
 type Role = "owner" | "staff" | "trainer" | "member";
 interface U { id: number; name: string; phone: string; email: string | null; pw: string; role: Role; is_active: boolean }
-interface Adm { guardian_name: string; qualification: string; purpose: string; preferred_timings: string; height_cm: number; weight_kg: number; photo: string | null; signature: string; terms_accepted_at: string }
+interface Adm { guardian_name: string | null; qualification: string | null; purpose: string | null; preferred_timings: string | null; height_cm: number | null; weight_kg: number | null;
+  photo: string | null; signature: string | null; terms_accepted_at: string; signed_name?: string | null; health_note?: string | null }
+/** a QR join request: the visitor's form, waiting for the owner (demo keeps the token itself; the server keeps a hash) */
+interface JR { id: number; token: string; by: number; created_ms: number; expires_ms: number; status: "open" | "submitted" | "approved" | "rejected" | "cancelled";
+  f: Record<string, unknown>; signed_name: string | null; terms_version: number | null; submitted_at: string | null; member_id: number | null; reject_reason: string | null }
 interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm;
   pin: string | null; source: "desk" | "qr_join" | "import" }
 interface P { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
@@ -21,6 +26,7 @@ interface DB {
   v: number; seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
   device: { serial: string; name: string; added: boolean } | null; punches: PU[]; du: DU[]; sync_mode: Mode;
+  jr: JR[]; terms: { version: number; text: string };
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
@@ -44,7 +50,8 @@ const fail = (status: number, msg: string): never => { throw new ApiError(status
 function seed(): DB {
   const t = today();
   const db: DB = {
-    v: 2, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [], du: [], sync_mode: "off",
+    v: 3, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [], du: [], sync_mode: "off",
+    jr: [], terms: { version: 1, text: TERMS.join("\n") },
     device: { serial: "CQZ7232460123", name: "Entrance", added: true },
     gym: { gym_name: "SV Fitness Gym", upi_id: "svfitness@okaxis", upi_payee_name: "SV Fitness Gym", phone: "9666645114", address: "Shivaji Marg, Vinayaka Hills, Vignanapuri Teachers Colony, B.N Reddy Nagar, Hyderabad 500112", timings: "Mon to Sat 5 AM to 9 PM, Sun 6 AM to 10 AM", expiry_alert_days: 7 },
   };
@@ -116,12 +123,18 @@ function seed(): DB {
   };
   pend(mem("Deepika Iyer"), "Monthly", "431298765012", 40);
   pend(vik, "Quarterly", "431277001245", 95);
+  // someone filled the QR form a few minutes ago and is waiting at the desk
+  db.jr.push({ id: id(), token: "seed-waiting", by: 1, created_ms: Date.now() - 6 * 60000, expires_ms: Date.now() + 14 * 60000, status: "submitted",
+    f: { name: "Sneha Patel", phone: "9440123456", gender: "female", dob: "2001-07-21", guardian_name: "Ramesh Patel", address: "Vinayaka Hills, Almasguda",
+      height_cm: 162, weight_kg: 58, qualification: "B.Sc", purpose: "Fitness", preferred_timings: "Evening", emergency_contact_name: "Ramesh Patel",
+      emergency_contact_phone: "9440000022", preferred_plan_id: plan("Monthly").id, utr: null, health_note: null },
+    signed_name: "Sneha Patel", terms_version: 1, submitted_at: atStamp(Date.now() - 4 * 60000), member_id: null, reject_reason: null });
   return db;
 }
 
 let db: DB = load();
 function load(): DB {
-  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 2) return d; } } catch { /* storage blocked */ }
+  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 3) return d; } } catch { /* storage blocked */ }
   return seed();
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* in-memory only */ } }
@@ -156,33 +169,8 @@ function admOut(m: M) {
   const u = userOf(m), a = m.adm;
   return { member_id: m.id, code: m.code, name: u.name, phone: u.phone, dob: m.dob, address: m.address, gender: m.gender, joined_on: m.joined_on,
     guardian_name: a?.guardian_name ?? null, qualification: a?.qualification ?? null, purpose: a?.purpose ?? null, preferred_timings: a?.preferred_timings ?? null,
-    height_cm: a?.height_cm ?? null, weight_kg: a?.weight_kg ?? null, photo: a?.photo ?? null, signature: a?.signature ?? null, terms_accepted_at: a?.terms_accepted_at ?? null };
-}
-/* join link: "<expiry ms>.demo", valid 30 minutes (data lives in this browser only) */
-const JOIN_MS = 30 * 60 * 1000;
-const joinValid = (t: string | null) => { const [e, tag] = (t ?? "").split("."); return tag === "demo" && Number(e) > Date.now(); };
-function join(b: Body) {
-  if (!joinValid(String(b.token ?? ""))) fail(400, "This form link has expired. Ask the gym to show a new QR code.");
-  const txt = (k: string, label: string) => { const v = String(b[k] ?? "").replace(/\s+/g, " ").trim(); if (!v) fail(422, `${label}: this is required`); return v; };
-  const name = txt("name", "name"), guardian = txt("guardian_name", "guardian name"), qual = txt("qualification", "qualification"),
-    purpose = txt("purpose", "purpose"), timings = txt("preferred_timings", "preferred timings"), address = txt("address", "address"), dob = txt("dob", "dob");
-  const ph = cleanPhone(String(b.phone)); phoneOk(ph);
-  if (b.gender !== "male" && b.gender !== "female") fail(422, "gender: pick male or female");
-  const h = Number(b.height_cm), w = Number(b.weight_kg);
-  if (!(h >= 80 && h <= 250)) fail(422, "height cm: enter height in cm");
-  if (!(w >= 20 && w <= 250)) fail(422, "weight kg: enter weight in kg");
-  if (!String(b.signature ?? "").startsWith("data:image/")) fail(422, "signature: please sign");
-  if (!b.agree) fail(400, "Please accept the terms and conditions");
-  if (db.users.some((x) => x.phone === ph)) fail(409, "This mobile number is already a member. Please ask at the reception.");
-  const nu: U = { id: nid(), name, phone: ph, email: null, pw: ph, role: "member", is_active: true };
-  db.users.push(nu);
-  const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
-  const m: M = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: String(b.gender), dob, address, emergency_contact: null,
-    joined_on: today(), trainer_id: null, notes: null, device_enabled: null, fp: false, pin: nextPin(), source: "qr_join",
-    adm: { guardian_name: guardian, qualification: qual, purpose, preferred_timings: timings, height_cm: h, weight_kg: w,
-      photo: (b.photo as string) || null, signature: String(b.signature), terms_accepted_at: nowStamp() } };
-  db.members.push(m);
-  return { code: m.code, name, phone: ph };
+    height_cm: a?.height_cm ?? null, weight_kg: a?.weight_kg ?? null, photo: a?.photo ?? null, signature: a?.signature ?? null, terms_accepted_at: a?.terms_accepted_at ?? null,
+    signed_name: a?.signed_name ?? null, emergency_contact: m.emergency_contact, health_note: a?.health_note ?? null };
 }
 const userOut = (u: U) => ({ id: u.id, name: u.name, phone: u.phone, email: u.email, role: u.role, is_active: u.is_active, member_id: db.members.find((m) => m.user_id === u.id)?.id ?? null });
 const msOut = (x: MS) => ({ ...x, plan_name: planOf(x.plan_id).name });
@@ -214,17 +202,17 @@ function quote(d: DB, p: P, m: M | null, code: string | null): Q {
   }
   return best && best.d > 0 ? { price: p.price - best.d, discount: best.d, offer_id: best.o.id, offer_name: best.o.name } : { price: p.price, discount: 0, offer_id: null, offer_name: null };
 }
-function activate(ms: MS) {
+function activate(ms: MS, from?: string | null) {
   const latest = msOf(memberById(ms.member_id)).filter((x) => x.status === "active").map((x) => x.end_date!).sort().pop();
-  let start = today();
+  let start = from || today();
   if (latest && latest >= start) start = addDays(latest, 1);
   ms.start_date = start; ms.end_date = addDays(start, planOf(ms.plan_id).duration_days - 1); ms.status = "active";
 }
-function verify(p: PAY) {
+function verify(p: PAY, from?: string | null) {
   p.status = "verified"; p.verified_at = nowStamp();
   p.receipt_no = `R${today().slice(2, 4)}${today().slice(5, 7)}-${String(p.id).padStart(5, "0")}`;  // from the payment id, like the server
   const ms = db.ms.find((x) => x.id === p.membership_id);
-  if (ms) activate(ms);
+  if (ms) activate(ms, from);
   syncDevice(memberById(p.member_id));
 }
 const nextPin = () => String(Math.max(0, ...db.members.map((x) => Number(x.pin) || 0), ...db.du.map((x) => Number(x.pin) || 0)) + 1);
@@ -246,12 +234,13 @@ function newMembership(m: M, p: P, q: Q, statusVal: string): MS {
   db.ms.push(ms);
   return ms;
 }
-function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | null; code?: string | null; amount?: number; discount_reason?: string | null }, by: U) {
+function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | null; code?: string | null; amount?: number; discount_reason?: string | null }, by: U, from?: string | null) {
   const p = db.plans.find((x) => x.id === Number(b.plan_id)) ?? fail(404, "Plan not found");
   if (db.pays.some((x) => x.member_id === m.id && x.status === "pending"))
     fail(409, `${userOf(m).name} has a UPI payment waiting. Confirm or reject it under Payments first.`);
   const utr = b.method === "upi" && b.utr ? String(b.utr).replace(/\s/g, "").toUpperCase() : null;
-  if (utr && db.pays.some((x) => x.utr === utr)) fail(409, "This UTR was already used for another payment");
+  const used = utr ? db.pays.find((x) => x.utr === utr) : undefined;
+  if (used) fail(409, utrUsed(used));
   let q: Q = quote(db, p, m, b.code ?? null);
   if (b.amount !== undefined && b.amount !== null && b.amount !== p.price) {
     if (by.role !== "owner") fail(403, "Only the owner can give a custom discount. Use an offer instead.");
@@ -261,9 +250,11 @@ function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | 
   const ms = newMembership(m, p, q, "pending");
   const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null };
   db.pays.push(pay);
-  verify(pay);
+  verify(pay, from);
   return pay;
 }
+const fmtD = (d: string) => new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+const utrUsed = (p: PAY) => `This transaction ID was already used for ${userOf(memberById(p.member_id)).name} on ${fmtD(p.created_at)}.`;
 function checkIn(m: M, method: string, at = nowStamp()) {
   if (!userOf(m).is_active) fail(403, "Account disabled. Please contact the front desk.");
   if (["expired", "new"].includes(status(m).status)) fail(402, "Membership expired. Please renew to check in.");
@@ -323,10 +314,18 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     if (u!.role === "member" && !MEMBER_APP) fail(403, "The member app is coming soon. Please contact the front desk.");
     return { token: `demo:${u!.id}`, user: userOut(u!) };
   }
-  if (a === "join" && b1 === "check") return { valid: joinValid(q.get("token")), gym_name: db.gym.gym_name };
-  if (a === "join" && !b1 && M_ === "POST") return join(b);
+  if (a === "public" && b1 === "join" && b2) return publicJoin(M_, decodeURIComponent(b2), b);
   const u = me(token);
-  if (a === "join" && b1 === "link") { need(u, ...STAFF); return { token: `${Date.now() + JOIN_MS}.demo`, expires_in: JOIN_MS / 1000 }; }
+  if (a === "join-requests") { need(u, ...STAFF); return joinRequests(M_, u, b1, b2, q, b); }
+  if (a === "settings" && b1 === "terms") {
+    if (M_ === "PUT") {
+      need(u, "owner");
+      const text = String(b.text ?? "").trim().split("\n").map((l) => l.trimEnd()).join("\n");
+      if (text.length < 20) fail(422, "text: too short");
+      if (text !== db.terms.text) db.terms = { version: db.terms.version + 1, text };
+    }
+    return db.terms;
+  }
   if (a === "auth" && b1 === "me") return userOut(u);
   if (a === "auth" && b1 === "password") { if (b.old_password !== u.pw) fail(400, "Current password is wrong"); u.pw = String(b.new_password); return { ok: true, token }; }
 
@@ -532,7 +531,8 @@ function dashboard(u: U) {
     pending_payments: db.pays.filter((p) => p.status === "pending").length,
     expiring: outs.filter((o) => o.status === "expiring").sort((a, b) => a.days_left! - b.days_left!),
     recently_expired: outs.filter((o) => o.status === "expired" && o.days_left! >= -30).sort((a, b) => b.days_left! - a.days_left!),
-    new_joins: outs.filter((o) => o.status === "new" && !db.pays.some((p) => p.member_id === o.id && p.status === "pending")).sort((a, b) => b.joined_on.localeCompare(a.joined_on) || b.id - a.id).slice(0, 20),
+    waiting_approval: db.jr.filter((j) => j.status === "submitted").sort((a, b) => a.submitted_at!.localeCompare(b.submitted_at!)).slice(0, 20)
+      .map((j) => ({ id: j.id, name: j.f.name, phone: j.f.phone, submitted_at: j.submitted_at, preferred_plan: j.f.preferred_plan_id ? planOf(Number(j.f.preferred_plan_id)).name : null })),
     new_this_month: db.members.filter((m) => m.joined_on.slice(0, 7) === t.slice(0, 7) && m.source !== "import").length,
     machine: { sync_mode: db.sync_mode, has_device: !!db.device?.added },
     blocked_punches_today: [...new Map(db.punches.filter((p) => p.result !== "ok" && p.result !== "unknown" && p.punched_at.startsWith(t)).map((p) => {
@@ -747,4 +747,114 @@ function importRoute(b1: string, b: Body): unknown {
   }
   const need_fingerprint = good.filter((r) => !(r.member_id ? memberById(r.member_id) : db.members.find((x) => x.pin === r.machine_user_id))?.fp).length;
   return { added, updated, linked_to_machine: linked, skipped: chk.rows.length - good.length, need_fingerprint };
+}
+
+
+/* ---------------- join by QR (mirrors backend/app/routers/join.py) ---------------- */
+const GONE = "This link has expired. Please ask at the reception for a new QR.";
+const jrState = (j: JR) => (j.status === "open" && Date.now() >= j.expires_ms ? "expired" : j.status);
+const secsLeft = (j: JR) => (j.status === "open" ? Math.max(0, Math.round((j.expires_ms - Date.now()) / 1000)) : 0);
+const JOIN_FIELDS = ["name", "phone", "gender", "dob", "guardian_name", "address", "height_cm", "weight_kg", "qualification", "purpose",
+  "preferred_timings", "emergency_contact_name", "emergency_contact_phone", "preferred_plan_id", "utr", "health_note"];
+
+function jrWarnings(j: JR) {
+  const w: Record<string, unknown> = {};
+  const same = db.members.filter((m) => userOf(m).phone === j.f.phone);
+  if (same.length) w.phone_match = same.map((m) => ({ member_id: m.id, code: m.code, name: userOf(m).name, status: status(m).status, end_date: status(m).end_date }));
+  const used = j.f.utr ? db.pays.find((p) => p.utr === j.f.utr) : undefined;
+  if (used) w.utr_used = utrUsed(used);
+  const norm = (x: unknown) => String(x ?? "").toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+  if (j.signed_name && norm(j.signed_name) !== norm(j.f.name)) w.name_vs_signature = `Signed as "${j.signed_name}", but the name is "${j.f.name}".`;
+  return w;
+}
+function jrOut(j: JR) {
+  const f = Object.fromEntries(JOIN_FIELDS.map((k) => [k, j.f[k] ?? null]));
+  return { ...f, id: j.id, request_no: j.id, state: jrState(j), seconds_left: secsLeft(j), created_at: atStamp(j.created_ms), expires_at: atStamp(j.expires_ms),
+    submitted_at: j.submitted_at, member_id: j.member_id, reject_reason: j.reject_reason, signed_name: j.signed_name, terms_version_id: j.terms_version,
+    preferred_plan: j.f.preferred_plan_id ? planOf(Number(j.f.preferred_plan_id)).name : null, warnings: j.status === "submitted" ? jrWarnings(j) : {} };
+}
+function cleanJoin(b: Body) {
+  const txt = (k: string, max: number) => { const v = String(b[k] ?? "").replace(/\s+/g, " ").trim(); if (/[<>]/.test(v)) fail(422, `Please remove < and > from ${k.replace(/_/g, " ")}`); return v ? v.slice(0, max) : null; };
+  const name = txt("name", 80); if (!name || name.length < 2) fail(422, "name: enter the full name");
+  const phone = cleanPhone(String(b.phone ?? "")); phoneOk(phone);
+  if (b.gender !== "male" && b.gender !== "female") fail(422, "gender: pick male or female");
+  const ep = b.emergency_contact_phone ? cleanPhone(String(b.emergency_contact_phone)) : null; if (ep) phoneOk(ep);
+  const utr = b.utr ? String(b.utr).replace(/\s/g, "").toUpperCase() : null;
+  if (utr && !/^[A-Z0-9]{6,30}$/.test(utr)) fail(422, "utr: transaction ID should be 6 to 30 letters or numbers");
+  const num = (k: string, lo: number, hi: number) => { if (b[k] === null || b[k] === undefined || b[k] === "") return null; const n = Number(b[k]); if (!(n >= lo && n <= hi)) fail(422, `${k.replace(/_/g, " ")}: check this number`); return n; };
+  return { name, phone, gender: b.gender, dob: b.dob || null, guardian_name: txt("guardian_name", 80), address: txt("address", 300),
+    height_cm: num("height_cm", 80, 250), weight_kg: num("weight_kg", 20, 250), qualification: txt("qualification", 80), purpose: txt("purpose", 120),
+    preferred_timings: b.preferred_timings || null, emergency_contact_name: txt("emergency_contact_name", 80), emergency_contact_phone: ep,
+    preferred_plan_id: b.preferred_plan_id ?? null, utr, health_note: txt("health_note", 300) };
+}
+function publicJoin(method: string, token: string, b: Body) {
+  const j = db.jr.find((x) => x.token === token);
+  if (!j || !["open", "submitted"].includes(jrState(j))) fail(410, GONE);
+  if (method === "GET") {
+    return { gym_name: db.gym.gym_name, logo: "/logo.png", timings: db.gym.timings, terms: db.terms, state: jrState(j!), expires_at: atStamp(j!.expires_ms), seconds_left: secsLeft(j!),
+      plans: db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
+        const q = quote(db, p, null, null);
+        return { id: p.id, name: p.name, duration_days: p.duration_days, price: p.price, offer_price: q.price !== p.price ? q.price : null, offer_name: q.offer_name };
+      }) };
+  }
+  if (!b.agree) fail(422, "agree: please accept the terms and conditions");
+  const signed = String(b.signed_name ?? "").trim(); if (signed.length < 2) fail(422, "signed name: enter the full name");
+  if (Number(b.terms_version) !== db.terms.version) fail(409, "The rules were just updated. Please read them again.");
+  j!.f = cleanJoin(b); j!.signed_name = signed; j!.terms_version = db.terms.version;
+  if (j!.status === "open") { j!.status = "submitted"; j!.submitted_at = nowStamp(); }
+  return { request_no: j!.id, first_name: String(j!.f.name).split(" ")[0] };
+}
+function joinRequests(method: string, u: U, id: string | undefined, act: string | undefined, q: URLSearchParams, b: Body): unknown {
+  if (!id && method === "POST") {
+    for (const j of db.jr) if (j.by === u.id && j.status === "open") j.status = "cancelled";
+    db.jr = db.jr.filter((j) => j.submitted_at || !["open", "cancelled"].includes(j.status) || Date.now() - j.created_ms < 7 * 86400000);
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => x.toString(16).padStart(2, "0")).join("");
+    const j: JR = { id: nid(), token, by: u.id, created_ms: Date.now(), expires_ms: Date.now() + 20 * 60000, status: "open", f: {}, signed_name: null,
+      terms_version: null, submitted_at: null, member_id: null, reject_reason: null };
+    db.jr.push(j);
+    return { id: j.id, token, path: `/join/${token}`, expires_at: atStamp(j.expires_ms), seconds_left: secsLeft(j) };
+  }
+  if (!id) {
+    const st = q.get("status");
+    return db.jr.filter((j) => (st ? j.status === st : !!j.submitted_at)).sort((x, y) => (y.submitted_at ?? "").localeCompare(x.submitted_at ?? "")).map(jrOut);
+  }
+  const j = db.jr.find((x) => x.id === Number(id)) ?? fail(404, "Request not found");
+  if (!act) return jrOut(j);
+  const notYet = () => fail(409, j.status === "open" ? "They haven't sent the form yet." : "Already decided.");
+  if (act === "cancel") { if (j.status !== "open") fail(409, "They already sent the form. Approve or reject it instead."); j.status = "cancelled"; return { ok: true }; }
+  if (j.status !== "submitted") notYet();
+  if (act === "reject") {
+    const why = String(b.reason ?? "").trim(); if (why.length < 2) fail(422, "reason: write a few words");
+    j.status = "rejected"; j.reject_reason = why; return jrOut(j);
+  }
+  // approve: all or nothing (work on a copy, keep it only if every step passed)
+  const before = JSON.stringify(db);
+  try {
+    const fx = (b.fields ?? {}) as Body;
+    for (const [k, v] of Object.entries(fx)) if (v !== null && v !== undefined) j.f[k] = k === "phone" ? cleanPhone(String(v)) : v;
+    const t = today(), start = (b.start_date as string) || t;
+    if (start > t || start < addDays(t, -31)) fail(400, "Pick a date in the last month.");
+    const renewId = b.renew_member_id ? Number(b.renew_member_id) : null;
+    let m: M;
+    if (renewId) { m = memberById(renewId); if (!userOf(m).is_active) fail(400, `${userOf(m).name} is marked as left. Bring them back first.`); }
+    else {
+      const nu: U = { id: nid(), name: String(j.f.name), phone: String(j.f.phone), email: null, pw: "!", role: "member", is_active: true };
+      db.users.push(nu);
+      const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
+      const emergency = [j.f.emergency_contact_name, j.f.emergency_contact_phone].filter(Boolean).join(", ") || null;
+      m = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: (j.f.gender as string) ?? null, dob: (j.f.dob as string) ?? null,
+        address: (j.f.address as string) ?? null, emergency_contact: emergency, joined_on: start, trainer_id: null, notes: null, device_enabled: null, fp: false,
+        pin: nextPin(), source: "qr_join" };
+      db.members.push(m);
+    }
+    m.adm = { ...(m.adm ?? { photo: null, signature: null }), guardian_name: (j.f.guardian_name as string) ?? m.adm?.guardian_name ?? null,
+      qualification: (j.f.qualification as string) ?? null, purpose: (j.f.purpose as string) ?? null, preferred_timings: (j.f.preferred_timings as string) ?? null,
+      height_cm: (j.f.height_cm as number) ?? null, weight_kg: (j.f.weight_kg as number) ?? null, terms_accepted_at: j.submitted_at ?? nowStamp(),
+      signed_name: j.signed_name, health_note: renewId ? m.adm?.health_note ?? null : (j.f.health_note as string) ?? null };
+    const utr = (b.utr as string) || (b.method === "upi" ? (j.f.utr as string) : null);
+    const pay = deskPayment(m, { plan_id: Number(b.plan_id), method: String(b.method), utr,
+      ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start);
+    j.status = "approved"; j.member_id = m.id;
+    return { member: memberOut(m), receipt_no: pay.receipt_no, machine_user_id: m.pin, sync_mode: db.sync_mode, valid_till: status(m).end_date, amount: pay.amount };
+  } catch (e) { db = JSON.parse(before); throw e; }
 }

@@ -1,4 +1,5 @@
-/* The gym's rules, copied from the paper admission form. Edit here to change what members agree to. */
+/* The gym's rules from the paper admission form. Only the demo uses this list: the real app keeps the rules in the
+   database (Settings > Terms & conditions), seeded from the same text by migration 0004. */
 export const TERMS = [
   "Dress code: track or T-shirt and lower is a must.",
   "Chewing tobacco, gutkha and bubblegum are strictly prohibited.",

@@ -43,12 +43,16 @@ export default function Layout() {
   const { user, logout } = useAuth();
   const { data: gym } = useApi<{ gym_name: string }>("/api/public/gym");
   const [pending, setPending] = useState(0);
+  const [waiting, setWaiting] = useState(0); // join forms waiting for approval
   const [more, setMore] = useState(false);
   const loc = useLocation();
   useEffect(() => setMore(false), [loc.pathname]);
   useEffect(() => {
     if (user?.role === "trainer") return;
-    const load = () => api<{ id: number }[]>("/api/payments?status=pending&limit=100").then((r) => setPending(r.length)).catch(() => {});
+    const load = () => {
+      api<{ id: number }[]>("/api/payments?status=pending&limit=100").then((r) => setPending(r.length)).catch(() => {});
+      api<{ id: number }[]>("/api/join-requests?status=submitted").then((r) => setWaiting(r.length)).catch(() => {});
+    };
     load();
     const t = window.setInterval(load, 60000);
     return () => window.clearInterval(t);
@@ -57,14 +61,14 @@ export default function Layout() {
   const daily = DAILY.filter((n) => n.roles.includes(user.role));
   const setup = SETUP.filter((n) => n.roles.includes(user.role));
   const roleName = user.role === "staff" ? "Desk staff" : user.role === "owner" ? "Owner" : "Trainer";
-  const badge = (to: string) => to === "/payments" && pending > 0 ? pending : 0;
+  const badge = (to: string) => (to === "/payments" ? pending : to === "/" ? waiting : 0);
 
   const side = (n: Item, small = false) => (
     <NavLink key={n.to + n.label} to={n.to} end={n.to === "/"}
       className={({ isActive }) => `flex items-center gap-3 rounded-md px-3 ${small ? "py-2 text-[14px]" : "py-2.5 text-[16px]"} ${isActive ? "bg-rubber-3 font-semibold text-white" : small ? "text-[#a3abaf] hover:bg-rubber-2 hover:text-white" : "text-[#d5dadc] hover:bg-rubber-2"}`}>
       {!small && <span className="opacity-80"><TabIcon to={n.to} /></span>}
       {n.label}
-      {badge(n.to) > 0 && <span className="ml-auto rounded-full bg-plate-yellow px-2 text-[13px] font-bold text-ink" aria-label={`${pending} waiting`}>{pending}</span>}
+      {badge(n.to) > 0 && <span className="ml-auto rounded-full bg-plate-yellow px-2 text-[13px] font-bold text-ink" aria-label={`${badge(n.to)} waiting`}>{badge(n.to)}</span>}
     </NavLink>
   );
 
@@ -106,7 +110,7 @@ export default function Layout() {
           <NavLink key={n.to} to={n.to} end={n.to === "/"}
             className={({ isActive }) => `relative flex flex-1 flex-col items-center gap-0.5 pb-2 pt-2.5 text-[12px] font-semibold ${isActive ? "text-plate-blue" : "text-muted"}`}>
             <TabIcon to={n.to} />{n.short ?? n.label}
-            {badge(n.to) > 0 && <span className="absolute right-[calc(50%-20px)] top-1.5 min-w-[18px] rounded-full bg-plate-red px-1 text-center text-[11px] leading-[18px] text-white">{pending}</span>}
+            {badge(n.to) > 0 && <span className="absolute right-[calc(50%-20px)] top-1.5 min-w-[18px] rounded-full bg-plate-red px-1 text-center text-[11px] leading-[18px] text-white" aria-label={`${badge(n.to)} waiting`}>{badge(n.to)}</span>}
           </NavLink>
         ))}
         <button onClick={() => setMore(true)} aria-expanded={more}
