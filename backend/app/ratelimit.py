@@ -56,7 +56,10 @@ login_failures_ip = Limiter(30, 15 * 60, "Too many wrong tries from this network
 # the public admission form: 10 submissions per network per 10 minutes
 join_submits = Limiter(10, 10 * 60, "Too many forms sent from this network. Wait a few minutes and try again.")
 
-ALL = (login_failures, login_failures_ip, join_submits)
+# opening the form: 30 per network per minute (stops someone guessing links)
+join_reads = Limiter(30, 60, "Too many tries from this network. Wait a minute and try again.")
+
+ALL = (login_failures, login_failures_ip, join_submits, join_reads)
 
 
 def client_ip(request) -> str:

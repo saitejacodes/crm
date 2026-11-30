@@ -25,12 +25,15 @@ def member_out(m: Member, alert_days: int = 7) -> MemberOut:
     )
 
 
-def admission_out(m: Member) -> AdmissionOut:
+def admission_out(m: Member, private: bool = False) -> AdmissionOut:
+    """`private`: the health note is for the owner only."""
     return AdmissionOut(
         member_id=m.id, code=m.code, name=m.user.name, phone=m.user.phone, guardian_name=m.guardian_name,
         dob=m.dob, qualification=m.qualification, purpose=m.purpose, preferred_timings=m.preferred_timings,
         address=m.address, gender=m.gender, height_cm=m.height_cm, weight_kg=m.weight_kg, photo=m.photo,
         signature=m.signature, joined_on=m.joined_on, terms_accepted_at=m.terms_accepted_at,
+        signed_name=m.signed_name, emergency_contact=m.emergency_contact,
+        health_note=m.health_note if private else None,
     )
 
 

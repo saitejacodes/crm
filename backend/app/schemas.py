@@ -409,45 +409,112 @@ class DeviceUserOut(BaseModel):
 TokenOut.model_rebuild()
 
 
-# ---------- admission form (public, opened from the join QR) ----------
-DATA_IMAGE = r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+# ---------- QR join form (public) and the owner's approval ----------
+
+def _no_tags(values: dict) -> dict:
+    for k, v in values.items():
+        if isinstance(v, str) and ("<" in v or ">" in v):
+            raise ValueError(f"Please remove < and > from {k.replace('_', ' ')}")
+    return values
 
 
-class JoinIn(BaseModel):
-    token: str = Field(max_length=64)
-    name: str = Field(min_length=2, max_length=120)
-    guardian_name: str = Field(min_length=2, max_length=120)
-    dob: date
-    qualification: str = Field(min_length=1, max_length=120)
-    purpose: str = Field(min_length=1, max_length=200)
-    preferred_timings: str = Field(min_length=1, max_length=60)
-    address: str = Field(min_length=5, max_length=300)
+def _age_ok(v: date | None) -> date | None:
+    if v is None:
+        return v
+    from .services import today_local  # gym date, not the server's
+    age = (today_local() - v).days // 365
+    if not 8 <= age <= 100:
+        raise ValueError("check the date of birth")
+    return v
+
+
+class JoinFields(BaseModel):
+    """What the visitor fills in. The owner may correct any of it before approving."""
+    name: str = Field(min_length=2, max_length=80)
     phone: str
     gender: Literal["male", "female"]
-    height_cm: int = Field(ge=80, le=250)
-    weight_kg: int = Field(ge=20, le=250)
-    photo: str | None = Field(default=None, max_length=400_000, pattern=DATA_IMAGE)
-    signature: str = Field(min_length=100, max_length=200_000, pattern=DATA_IMAGE)
-    agree: bool
+    dob: date | None = None
+    guardian_name: str | None = Field(default=None, max_length=80)
+    address: str | None = Field(default=None, max_length=300)
+    height_cm: int | None = Field(default=None, ge=80, le=250)
+    weight_kg: int | None = Field(default=None, ge=20, le=250)
+    qualification: str | None = Field(default=None, max_length=80)
+    purpose: str | None = Field(default=None, max_length=120)
+    preferred_timings: Literal["Morning", "Evening"] | None = None
+    emergency_contact_name: str | None = Field(default=None, max_length=80)
+    emergency_contact_phone: str | None = None
+    preferred_plan_id: int | None = None
+    utr: str | None = None
+    health_note: str | None = Field(default=None, max_length=300)
 
     _p = field_validator("phone", mode="before")(_phone)
+    _ep = field_validator("emergency_contact_phone", mode="before")(lambda v: _phone(v) if v not in (None, "") else None)
+    _n = field_validator("name")(_name)
+    _t = field_validator("guardian_name", "address", "qualification", "purpose", "emergency_contact_name",
+                         "health_note", mode="before")(_text)
+    _d = field_validator("dob")(_age_ok)
 
-    @field_validator("name", "guardian_name", "qualification", "purpose", "preferred_timings", "address")
+    @field_validator("utr", mode="before")
     @classmethod
-    def _strip(cls, v: str) -> str:
-        v = " ".join(v.split())
+    def _utr_join(cls, v):
+        if v is None or not str(v).strip():
+            return None
+        v = str(v).strip().replace(" ", "").upper()
+        if not re.fullmatch(r"[A-Z0-9]{6,30}", v):
+            raise ValueError("transaction ID should be 6 to 30 letters or numbers")
+        return v
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tags(cls, values):
+        return _no_tags(values) if isinstance(values, dict) else values
+
+
+class JoinSubmitIn(JoinFields):
+    agree: bool
+    signed_name: str = Field(min_length=2, max_length=80)
+    terms_version: int
+
+    _s = field_validator("signed_name")(_name)
+
+    @field_validator("agree")
+    @classmethod
+    def _agree(cls, v: bool) -> bool:
         if not v:
-            raise ValueError("this is required")
+            raise ValueError("please accept the terms and conditions")
         return v
 
-    @field_validator("dob")
-    @classmethod
-    def _dob(cls, v: date) -> date:
-        from .services import today_local  # gym date, not the server's
-        age = (today_local() - v).days // 365
-        if not 8 <= age <= 100:
-            raise ValueError("check the date of birth")
-        return v
+
+class JoinFieldsPatch(JoinFields):
+    """Owner's corrections: every field optional."""
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    phone: str | None = None
+    gender: Literal["male", "female"] | None = None
+
+    _n = field_validator("name")(lambda v: _name(v) if v is not None else v)
+
+
+class JoinApproveIn(BaseModel):
+    plan_id: int
+    method: Literal["upi", "cash"]
+    utr: str | None = None
+    start_date: date | None = None
+    renew_member_id: int | None = None
+    fields: JoinFieldsPatch | None = None
+    custom_amount: int | None = Field(default=None, ge=0)
+    reason: str | None = Field(default=None, max_length=120)
+
+    _u = field_validator("utr", mode="before")(_utr)
+    _r = field_validator("reason")(_text)
+
+
+class JoinRejectIn(BaseModel):
+    reason: str = Field(min_length=2, max_length=200)
+    _r = field_validator("reason")(_name)
+
+
+class TermsIn(BaseModel):
+    text: str = Field(min_length=20, max_length=10_000)
 
 
 class AdmissionOut(BaseModel):
@@ -468,4 +535,7 @@ class AdmissionOut(BaseModel):
     signature: str | None
     joined_on: date
     terms_accepted_at: datetime | None
+    signed_name: str | None = None
+    emergency_contact: str | None = None
+    health_note: str | None = None
 

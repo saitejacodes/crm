@@ -137,8 +137,9 @@ def member_status(member: Member, alert_days: int = 7) -> dict:
     return {"status": st, "end_date": end, "days_left": days_left, "plan": m.plan.name}
 
 
-def activate_membership(db: Session, ms: Membership) -> None:
-    """Start right after the member's latest active period ends, or today if lapsed."""
+def activate_membership(db: Session, ms: Membership, start: date | None = None) -> None:
+    """Start right after the member's latest active period ends, or today if lapsed. A new member approved
+    from the join form may start on the day they actually joined (`start`, up to a month back)."""
     if ms.status == "active":
         return
     latest_end = db.scalar(
@@ -146,7 +147,7 @@ def activate_membership(db: Session, ms: Membership) -> None:
             Membership.member_id == ms.member_id, Membership.status == "active"
         )
     )
-    start = today_local()
+    start = start or today_local()
     if latest_end and latest_end >= start:
         start = latest_end + timedelta(days=1)
     ms.start_date = start
@@ -202,13 +203,13 @@ def is_default_password(user) -> bool:
     return user.role == "member" and verify_password(user.phone, user.password_hash)
 
 
-def mark_verified(db: Session, payment: Payment, by_user_id: int) -> None:
+def mark_verified(db: Session, payment: Payment, by_user_id: int, start: date | None = None) -> None:
     payment.status = "verified"
     payment.verified_by = by_user_id
     payment.verified_at = now_utc()
     payment.receipt_no = next_receipt_no(db)
     if payment.membership is not None:
-        activate_membership(db, payment.membership)
+        activate_membership(db, payment.membership, start)
 
 
 # ---- rotating check-in token shown on the gym's kiosk screen ----
@@ -225,22 +226,30 @@ def checkin_token_valid(secret: str, token: str) -> bool:
     return any(hmac.compare_digest(token, checkin_token(secret, t - k * w)) for k in (0, 1))
 
 
-# ---- join link shown as a QR when the owner adds a member; valid for 30 minutes ----
-JOIN_TTL_SECONDS = 30 * 60
+# ---- join QR: one random link per visitor, valid for 20 minutes; only its hash is stored ----
+JOIN_TTL = timedelta(minutes=20)
 
 
-def join_token(secret: str, now: float | None = None) -> tuple[str, int]:
-    exp = int((now if now is not None else time.time()) + JOIN_TTL_SECONDS)
-    sig = hmac.new(secret.encode(), f"join:{exp}".encode(), hashlib.sha256).hexdigest()[:20]
-    return f"{exp}.{sig}", exp
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
-def join_token_valid(secret: str, token: str) -> bool:
-    exp_s, _, sig = token.partition(".")
-    if not exp_s.isdigit() or int(exp_s) < time.time():
-        return False
-    good = hmac.new(secret.encode(), f"join:{exp_s}".encode(), hashlib.sha256).hexdigest()[:20]
-    return hmac.compare_digest(sig, good)
+def new_join_token() -> tuple[str, str]:
+    t = secrets.token_urlsafe(32)
+    return t, hash_token(t)
+
+
+def join_state(jr) -> str:
+    """open | submitted | approved | rejected | cancelled | expired. Only an unfilled link expires: once
+    the visitor has sent the form it waits for the owner."""
+    if jr.status == "open" and now_utc() >= jr.expires_at:
+        return "expired"
+    return jr.status
+
+
+def current_terms(db: Session):
+    from .models import TermsVersion
+    return db.scalar(select(TermsVersion).order_by(TermsVersion.id.desc()).limit(1))
 
 
 def require_found(obj, what: str = "Item"):

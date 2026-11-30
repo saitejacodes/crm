@@ -42,5 +42,5 @@ def test_login_locks_after_five_wrong_tries(client, owner):
 def test_join_form_is_rate_limited(client):
     from test_join import form
     for _ in range(10):
-        assert client.post("/api/join", json=form("1.forged")).status_code == 400
-    assert client.post("/api/join", json=form("1.forged")).status_code == 429
+        assert client.post("/api/public/join/forged", json=form()).status_code == 410
+    assert client.post("/api/public/join/forged", json=form()).status_code == 429

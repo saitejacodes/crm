@@ -83,6 +83,9 @@ class Member(Base):
     device_pin: Mapped[str | None] = mapped_column(String(20), nullable=True, unique=True, index=True)
     source: Mapped[str] = mapped_column(String(10), default="desk", server_default="desk")  # import | qr_join | desk
     imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    health_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # private: owner only
+    signed_name: Mapped[str | None] = mapped_column(String(80), nullable=True)  # typed as the signature
+    terms_version_id: Mapped[int | None] = mapped_column(ForeignKey("terms_versions.id"), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="member", foreign_keys=[user_id])
     trainer: Mapped[User | None] = relationship(foreign_keys=[trainer_id])
@@ -284,3 +287,56 @@ class AuditLog(Base):
     before: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     after: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class TermsVersion(Base):
+    """The gym's rules. Every change is a new row, so we always know which text a member agreed to."""
+    __tablename__ = "terms_versions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+JOIN_STATUSES = ("open", "submitted", "approved", "rejected", "cancelled")  # "expired" is worked out, never stored
+
+
+class JoinRequest(Base):
+    """One QR shown by the owner. The visitor fills it in on their phone; nothing becomes a member until the
+    owner approves. Only the token's hash is stored."""
+    __tablename__ = "join_requests"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    status: Mapped[str] = mapped_column(String(12), default="open", index=True)
+    name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(15), nullable=True, index=True)
+    gender: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    dob: Mapped[date | None] = mapped_column(Date, nullable=True)
+    guardian_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    address: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    height_cm: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weight_kg: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qualification: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    purpose: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    preferred_timings: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    emergency_contact_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    emergency_contact_phone: Mapped[str | None] = mapped_column(String(15), nullable=True)
+    preferred_plan_id: Mapped[int | None] = mapped_column(ForeignKey("plans.id"), nullable=True)
+    utr: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    health_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    signed_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    terms_version_id: Mapped[int | None] = mapped_column(ForeignKey("terms_versions.id"), nullable=True)
+    terms_accepted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    submitted_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    member_id: Mapped[int | None] = mapped_column(ForeignKey("members.id"), nullable=True)
+    reject_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    client_ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    preferred_plan: Mapped["Plan | None"] = relationship(foreign_keys=[preferred_plan_id])

@@ -7,10 +7,10 @@ from sqlalchemy.orm import Session, selectinload
 from ..auth import STAFF, current_user, require
 from ..config import settings
 from ..db import get_db
-from ..models import Attendance, Device, Member, Membership, Offer, Payment, Punch, User
-from ..schemas import GymSettingsIn, GymSettingsOut
+from ..models import Attendance, Device, JoinRequest, Member, Membership, Offer, Payment, Punch, TermsVersion, User
+from ..schemas import GymSettingsIn, GymSettingsOut, TermsIn
 from ..serializers import member_out
-from ..services import audit, get_gym, local_day_bounds, today_local
+from ..services import audit, current_terms, get_gym, local_day_bounds, today_local
 
 router = APIRouter(prefix="/api", tags=["dashboard & settings"])
 
@@ -42,7 +42,6 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
     )
     checkins_today = db.scalar(select(func.count()).select_from(Attendance).where(Attendance.day == t)) or 0
     pending_payments = db.scalar(select(func.count()).select_from(Payment).where(Payment.status == "pending")) or 0
-    paying = set(db.scalars(select(Payment.member_id).where(Payment.status == "pending")))
 
     data = {
         "gym_name": gym.gym_name,
@@ -53,9 +52,12 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         "expiring": [o.model_dump(mode="json") for o in expiring[:50]],
         "recently_expired": [o.model_dump(mode="json") for o in recently_expired[:50]],
         "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t) and m.source != "import"),
-        # joined (usually via the QR form), no plan yet and no UPI payment waiting; newest first
-        "new_joins": [o.model_dump(mode="json") for o in sorted(
-            (o for o in outs if o.status == "new" and o.id not in paying), key=lambda o: (o.joined_on, o.id), reverse=True)[:20]],
+        # filled the QR form, waiting for the owner; oldest first so nobody waits at the desk
+        "waiting_approval": [
+            {"id": jr.id, "name": jr.name, "phone": jr.phone, "submitted_at": jr.submitted_at.isoformat(),
+             "preferred_plan": jr.preferred_plan.name if jr.preferred_plan else None}
+            for jr in db.scalars(select(JoinRequest).where(JoinRequest.status == "submitted")
+                                 .order_by(JoinRequest.submitted_at).limit(20))],
     }
 
     if user.role == "owner":  # money numbers for the owner only
@@ -134,6 +136,28 @@ def write_settings(body: GymSettingsIn, user: User = Depends(require("owner")), 
               {k: before[k] for k in changed}, {k: new[k] for k in changed})
     db.commit()
     return gym
+
+
+@router.get("/settings/terms")
+def read_terms(_: User = Depends(current_user), db: Session = Depends(get_db)):
+    t = current_terms(db)
+    return {"version": t.id, "text": t.text}
+
+
+@router.put("/settings/terms")
+def write_terms(body: TermsIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """A change is a new version; members who already agreed keep the version they agreed to."""
+    old = current_terms(db)
+    text = "\n".join(line.rstrip() for line in body.text.strip().splitlines())
+    if text != old.text:
+        new = TermsVersion(text=text, created_by=user.id)
+        db.add(new)
+        db.flush()
+        audit(db, user, "terms_change", "terms_versions", new.id, {"version": old.id, "text": old.text},
+              {"version": new.id, "text": text})
+        db.commit()
+        old = new
+    return {"version": old.id, "text": old.text}
 
 
 @router.get("/public/gym")

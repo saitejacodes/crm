@@ -1,53 +1,233 @@
-"""New-member admission form. The owner shows a QR; the person fills the form on their own phone."""
+"""Adding a member by QR. The owner shows a QR; the visitor fills the admission form on their own phone;
+nothing becomes a member until the owner checks the details, takes the money and approves."""
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from ..auth import STAFF, hash_password, require
+from ..auth import STAFF, require
 from ..db import get_db
-from ..models import Member, User
-from ..ratelimit import client_ip, join_submits
-from ..schemas import JoinIn
-from ..services import JOIN_TTL_SECONDS, get_gym, join_token, join_token_valid, now_utc, today_local, add_member
+from ..device import sync_mode
+from ..models import JoinRequest, Member, Payment, Plan, User
+from ..pricing import quote
+from ..ratelimit import client_ip, join_reads, join_submits
+from ..routers.members import record_desk_payment
+from ..schemas import DeskPaymentIn, JoinApproveIn, JoinRejectIn, JoinSubmitIn
+from ..serializers import member_out
+from ..services import (
+    JOIN_TTL, add_member, audit, current_terms, get_gym, hash_token, join_state, member_status, new_join_token,
+    now_utc, require_found, to_local, today_local,
+)
 
-router = APIRouter(prefix="/api/join", tags=["admission form"])
+router = APIRouter(tags=["join by QR"])
+
+GONE = "This link has expired. Please ask at the reception for a new QR."
+FIELDS = ("name", "phone", "gender", "dob", "guardian_name", "address", "height_cm", "weight_kg", "qualification",
+          "purpose", "preferred_timings", "emergency_contact_name", "emergency_contact_phone", "preferred_plan_id",
+          "utr", "health_note")
 
 
-@router.get("/link")
-def join_link(_: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    token, _exp = join_token(get_gym(db).checkin_secret)
-    return {"token": token, "expires_in": JOIN_TTL_SECONDS}
+def _fmt(d) -> str:
+    return f"{d:%d %b %Y}"
 
 
-@router.get("/check")
-def check(token: str, db: Session = Depends(get_db)):
+def _seconds_left(jr: JoinRequest) -> int:
+    return max(0, int((jr.expires_at - now_utc()).total_seconds())) if jr.status == "open" else 0
+
+
+def warnings(db: Session, jr: JoinRequest) -> dict:
+    """Things the owner should look at before approving. None of them block."""
+    w: dict = {}
+    if jr.phone:
+        same = db.scalars(select(Member).join(Member.user).where(User.phone == jr.phone).order_by(Member.id)).all()
+        if same:
+            w["phone_match"] = [{"member_id": m.id, "code": m.code, "name": m.user.name,
+                                 "status": member_status(m)["status"], "end_date": member_status(m)["end_date"]}
+                                for m in same]
+    if jr.utr:
+        p = db.scalar(select(Payment).where(Payment.utr == jr.utr))
+        if p is not None:
+            w["utr_used"] = f"This transaction ID was already used for {p.member.user.name} on {_fmt(to_local(p.created_at))}."
+    if jr.signed_name and jr.name and " ".join(jr.signed_name.lower().split()) != " ".join(jr.name.lower().split()):
+        w["name_vs_signature"] = f"Signed as \"{jr.signed_name}\", but the name is \"{jr.name}\"."
+    return w
+
+
+def jr_out(db: Session, jr: JoinRequest) -> dict:
+    out = {k: getattr(jr, k) for k in FIELDS}
+    out.update(id=jr.id, request_no=jr.id, state=join_state(jr), seconds_left=_seconds_left(jr),
+               created_at=jr.created_at, expires_at=jr.expires_at, submitted_at=jr.submitted_at,
+               decided_at=jr.decided_at, member_id=jr.member_id, reject_reason=jr.reject_reason,
+               signed_name=jr.signed_name, terms_version_id=jr.terms_version_id,
+               preferred_plan=jr.preferred_plan.name if jr.preferred_plan else None,
+               warnings=warnings(db, jr) if jr.status == "submitted" else {})
+    return out
+
+
+def _get(db: Session, jr_id: int) -> JoinRequest:
+    return require_found(db.get(JoinRequest, jr_id), "Request")
+
+
+# ---------------- owner ----------------
+
+@router.post("/api/join-requests", status_code=201)
+def create(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    now = now_utc()
+    # a new QR replaces this person's unfilled one
+    for old in db.scalars(select(JoinRequest).where(JoinRequest.created_by == user.id, JoinRequest.status == "open")):
+        old.status = "cancelled"
+    # links nobody filled in are kept a week, then deleted (they hold no personal details)
+    db.execute(delete(JoinRequest).where(JoinRequest.submitted_at.is_(None),
+                                         JoinRequest.status.in_(("open", "cancelled")),
+                                         JoinRequest.created_at < now - timedelta(days=7)))
+    token, h = new_join_token()
+    jr = JoinRequest(token_hash=h, created_by=user.id, created_at=now, expires_at=now + JOIN_TTL, status="open")
+    db.add(jr)
+    db.commit()
+    return {"id": jr.id, "token": token, "path": f"/join/{token}", "expires_at": jr.expires_at,
+            "seconds_left": _seconds_left(jr)}
+
+
+@router.get("/api/join-requests")
+def list_requests(status: str | None = None, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    stmt = select(JoinRequest).order_by(JoinRequest.submitted_at.desc().nulls_last(), JoinRequest.id.desc())
+    if status:
+        stmt = stmt.where(JoinRequest.status == status)
+    else:
+        stmt = stmt.where(JoinRequest.submitted_at.is_not(None))
+    return [jr_out(db, jr) for jr in db.scalars(stmt.limit(100))]
+
+
+@router.get("/api/join-requests/{jr_id}")
+def get_request(jr_id: int, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    return jr_out(db, _get(db, jr_id))
+
+
+@router.post("/api/join-requests/{jr_id}/approve")
+def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    """One transaction: the member (or the renewal), the payment, the receipt, the machine queue and the
+    audit row are all saved together or not at all."""
+    jr = db.scalar(select(JoinRequest).where(JoinRequest.id == jr_id).with_for_update())
+    require_found(jr, "Request")
+    if jr.status != "submitted":
+        raise HTTPException(409, "Already decided." if jr.status != "open" else "They haven't sent the form yet.")
+    submitted = {k: getattr(jr, k) for k in FIELDS}
+    if body.fields:
+        for k, v in body.fields.model_dump(exclude_unset=True).items():
+            if v is None and k in ("name", "phone", "gender"):
+                continue
+            setattr(jr, k, v)
+    t = today_local()
+    start = body.start_date or t
+    if not t - timedelta(days=31) <= start <= t:
+        raise HTTPException(400, "Pick a date in the last month.")
+    plan = require_found(db.get(Plan, body.plan_id), "Plan")
+    renewed = body.renew_member_id is not None
+    if renewed:
+        m = require_found(db.get(Member, body.renew_member_id), "Member")
+        if not m.user.is_active:
+            raise HTTPException(400, f"{m.user.name} is marked as left. Bring them back first.")
+    else:
+        u = User(name=jr.name, phone=jr.phone, password_hash="!", role="member")  # "!" never matches: no login yet
+        db.add(u)
+        db.flush()
+        emergency = ", ".join(x for x in (jr.emergency_contact_name, jr.emergency_contact_phone) if x) or None
+        m = Member(user_id=u.id, joined_on=start, source="qr_join", gender=jr.gender, dob=jr.dob,
+                   address=jr.address, guardian_name=jr.guardian_name, qualification=jr.qualification,
+                   purpose=jr.purpose, preferred_timings=jr.preferred_timings, height_cm=jr.height_cm,
+                   weight_kg=jr.weight_kg, emergency_contact=emergency and emergency[:100],
+                   health_note=jr.health_note)
+        m.user = u
+        add_member(db, m)
+    # they agreed to these rules on their phone, either way
+    m.signed_name, m.terms_version_id, m.terms_accepted_at = jr.signed_name, jr.terms_version_id, jr.terms_accepted_at
+    db.flush()
+    utr = body.utr or (jr.utr if body.method == "upi" else None)
+    pay = record_desk_payment(
+        db, m, DeskPaymentIn(plan_id=plan.id, method=body.method, utr=utr, amount=body.custom_amount,
+                             discount_reason=body.reason), user, start=None if renewed else start)
+    jr.status, jr.decided_by, jr.decided_at, jr.member_id = "approved", user.id, now_utc(), m.id
+    db.flush()
+    db.refresh(m)
+    st = member_status(m)
+    audit(db, user, "join_approve", "join_request", jr.id, submitted,
+          {"member_id": m.id, "code": m.code, "plan": plan.name, "amount": pay.amount, "method": body.method,
+           "pin": m.device_pin, "renewed": renewed})
+    db.commit()
+    return {"member": member_out(m, get_gym(db).expiry_alert_days), "receipt_no": pay.receipt_no,
+            "machine_user_id": m.device_pin, "sync_mode": sync_mode(db), "valid_till": st["end_date"],
+            "amount": pay.amount}
+
+
+@router.post("/api/join-requests/{jr_id}/reject")
+def reject(jr_id: int, body: JoinRejectIn, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    jr = _get(db, jr_id)
+    if jr.status != "submitted":
+        raise HTTPException(409, "Already decided." if jr.status != "open" else "They haven't sent the form yet.")
+    jr.status, jr.decided_by, jr.decided_at, jr.reject_reason = "rejected", user.id, now_utc(), body.reason
+    audit(db, user, "join_reject", "join_request", jr.id, None, {"name": jr.name}, body.reason)
+    db.commit()
+    return jr_out(db, jr)
+
+
+@router.post("/api/join-requests/{jr_id}/cancel")
+def cancel(jr_id: int, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    jr = _get(db, jr_id)
+    if jr.status != "open":
+        raise HTTPException(409, "They already sent the form. Approve or reject it instead.")
+    jr.status = "cancelled"
+    audit(db, user, "join_cancel", "join_request", jr.id)
+    db.commit()
+    return {"ok": True}
+
+
+# ---------------- public: the visitor's phone ----------------
+
+def _by_token(db: Session, token: str) -> JoinRequest:
+    jr = db.scalar(select(JoinRequest).where(JoinRequest.token_hash == hash_token(token))) if len(token) < 100 else None
+    if jr is None or join_state(jr) not in ("open", "submitted"):
+        raise HTTPException(410, GONE)
+    return jr
+
+
+@router.get("/api/public/join/{token}")
+def public_form(token: str, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    join_reads.check(ip)
+    join_reads.hit(ip)
+    jr = _by_token(db, token)
     gym = get_gym(db)
-    return {"valid": join_token_valid(gym.checkin_secret, token), "gym_name": gym.gym_name}
+    t = today_local()
+    plans = []
+    for p in db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.duration_days)):
+        q = quote(db, p, None, t)
+        plans.append({"id": p.id, "name": p.name, "duration_days": p.duration_days, "price": p.price,
+                      "offer_price": q.price if q.price != p.price else None, "offer_name": q.offer_name})
+    terms = current_terms(db)
+    return {"gym_name": gym.gym_name, "logo": "/logo.png", "timings": gym.timings, "plans": plans,
+            "terms": {"version": terms.id, "text": terms.text}, "state": join_state(jr),
+            "expires_at": jr.expires_at, "seconds_left": _seconds_left(jr)}
 
 
-@router.post("", status_code=201)
-def submit(body: JoinIn, request: Request, db: Session = Depends(get_db)):
+@router.post("/api/public/join/{token}")
+def public_submit(token: str, body: JoinSubmitIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
     join_submits.check(ip)
     join_submits.hit(ip)
-    gym = get_gym(db)
-    if not join_token_valid(gym.checkin_secret, body.token):
-        raise HTTPException(400, "This form link has expired. Ask the gym to show a new QR code.")
-    if not body.agree:
-        raise HTTPException(400, "Please accept the terms and conditions")
-    if db.scalar(select(User).where(User.phone == body.phone)):
-        raise HTTPException(409, "This mobile number is already a member. Please ask at the reception.")
-    # first password = mobile number; the app makes them set their own on first login
-    u = User(name=body.name, phone=body.phone, password_hash=hash_password(body.phone), role="member")
-    db.add(u)
-    db.flush()
-    m = Member(
-        user_id=u.id, joined_on=today_local(), gender=body.gender, dob=body.dob,
-        address=body.address, guardian_name=body.guardian_name, qualification=body.qualification,
-        purpose=body.purpose, preferred_timings=body.preferred_timings, height_cm=body.height_cm,
-        weight_kg=body.weight_kg, photo=body.photo, signature=body.signature, terms_accepted_at=now_utc(),
-        source="qr_join",
-    )
-    add_member(db, m)
+    jr = _by_token(db, token)
+    terms = current_terms(db)
+    if body.terms_version != terms.id:
+        raise HTTPException(409, "The rules were just updated. Please read them again.")
+    if body.preferred_plan_id is not None and not db.scalar(
+            select(Plan.id).where(Plan.id == body.preferred_plan_id, Plan.is_active.is_(True))):
+        raise HTTPException(400, "Pick one of the plans shown.")
+    for k in FIELDS:
+        setattr(jr, k, getattr(body, k))
+    now = now_utc()
+    jr.signed_name, jr.terms_version_id, jr.terms_accepted_at = body.signed_name, terms.id, now
+    jr.client_ip, jr.user_agent = ip[:45], (request.headers.get("user-agent") or "")[:200]
+    if jr.status == "open":
+        jr.status, jr.submitted_at = "submitted", now
     db.commit()
-    return {"code": m.code, "name": u.name, "phone": u.phone}
+    return {"request_no": jr.id, "first_name": jr.name.split()[0]}

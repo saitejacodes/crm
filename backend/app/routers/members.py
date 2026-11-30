@@ -48,14 +48,16 @@ def _validate_trainer(db: Session, trainer_id: int | None):
         raise HTTPException(400, "Selected trainer not found")
 
 
-def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff: User) -> Payment:
+def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff: User,
+                        start: date | None = None) -> Payment:
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
     if member.id and db.scalar(select(Payment).where(Payment.member_id == member.id, Payment.status == "pending")):
         # taking cash now and confirming their UPI later would give them two plans
         raise HTTPException(409, f"{member.user.name} has a UPI payment waiting. Confirm or reject it under Payments first.")
     utr = body.utr if body.method == "upi" else None
-    if utr and db.scalar(select(Payment).where(Payment.utr == utr)):
-        raise HTTPException(409, "This UTR was already used for another payment")
+    if utr and (used := db.scalar(select(Payment).where(Payment.utr == utr))):
+        raise HTTPException(409, f"This transaction ID was already used for {used.member.user.name} "
+                                 f"on {to_local(used.created_at):%d %b %Y}.")
     if body.amount is not None and body.amount != plan.price:
         if staff.role != "owner":
             raise HTTPException(403, "Only the owner can give a custom discount. Use an offer instead.")
@@ -75,7 +77,7 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
     p.membership = ms
     db.add(p)
     db.flush()
-    mark_verified(db, p, staff.id)
+    mark_verified(db, p, staff.id, start)
     db.flush()
     if custom:
         audit(db, staff, "custom_price", "payment", p.id, {"list_price": plan.price},
@@ -149,7 +151,7 @@ def get_member(member_id: int, user: User = Depends(require(*STAFF_TRAINER)), db
 
 @router.get("/{member_id}/admission", response_model=AdmissionOut)
 def get_admission(member_id: int, user: User = Depends(require(*STAFF_TRAINER)), db: Session = Depends(get_db)):
-    return admission_out(_get_member(db, member_id, user))
+    return admission_out(_get_member(db, member_id, user), private=user.role == "owner")
 
 
 @router.patch("/{member_id}", response_model=MemberOut)
