@@ -1,63 +1,64 @@
 # SV Fitness Gym — Owner Dashboard: Production Plan & Prompt List
 
 How to use this file:
-
 1. Put it in the repo as `docs/PRODUCTION_PLAN.md` and commit it.
-2. In Claude Code (Opus), paste Prompt 0 first. Do not paste the next prompt until the previous one is done, tested, committed, and you have read its report.
+2. In Claude Code (Opus), paste **Prompt 0** first. Do not paste the next prompt until the previous one is done, tested, committed, and you have read its report.
 3. Each prompt starts with "Read docs/PRODUCTION_PLAN.md (Context + Rules sections) first." That way every session has the full context even after `/clear`.
+
+---
 
 ## CONTEXT (every prompt depends on this)
 
-### The business
+**The business**
+- Client: SV Fitness Gym, B.N Reddy Nagar, Hyderabad. It has been running for about two years. It already has about 80–100 active members (about 150 total on the books) who are on a paper register and enrolled on a **BioMax fingerprint machine**. Desk staff currently add members and change expiry dates **by hand on the machine**.
+- The gym wants the app to **manage existing members more easily**, not to grow membership. The app must fit how the gym already works, or the owner and staff will not use it.
+- **Scope right now: the OWNER dashboard only.** The members' app (`frontend/src/member/*`, `/api/me/*`) stays in the codebase but is **switched off** for this phase. It comes back only after the owner is using the owner dashboard every day.
+- **The owner is also the desk staff:** one person runs the reception, so there is one login at launch.
+- The owner mostly works from his **phone** at the reception. Every owner screen must work well on a 360px-wide Android phone, with big tap targets and as few fields as possible.
+- Payments: **UPI QR at reception** (money goes straight to the gym's UPI ID, and the owner sees the instant notification on his phone) or **cash**. **No Razorpay or any other payment gateway**, because the fees are too costly.
+- Plans the gym sells: **Monthly, Quarterly, Half-yearly, Yearly.** The real prices must come from the owner (the seeded 1000/2700/5000/9000 are placeholders).
+- Owner-controlled discounts for festivals, New Year and the gym's anniversary (the Offers feature already exists).
 
-* Client: SV Fitness Gym, B.N Reddy Nagar, Hyderabad. It has been running for about two years. It already has about 80–100 active members (about 150 total on the books) who are on a paper register and enrolled on a BioMax fingerprint machine. Desk staff currently add members and change expiry dates by hand on the machine.
-* The gym wants the app to manage existing members more easily, not to grow membership. The app must fit how the gym already works, or the owner and staff will not use it.
-* Scope right now: the OWNER dashboard only. The members' app (`frontend/src/member/*`, `/api/me/*`) stays in the codebase but is switched off for this phase. It comes back only after the owner is using the owner dashboard every day.
-* The owner is also the desk staff: one person runs the reception, so there is one login at launch.
-* The owner mostly works from his phone at the reception. Every owner screen must work well on a 360px-wide Android phone, with big tap targets and as few fields as possible.
-* Payments: UPI QR at reception (money goes straight to the gym's UPI ID, and the owner sees the instant notification on his phone) or cash. No Razorpay or any other payment gateway, because the fees are too costly.
-* Plans the gym sells: Monthly, Quarterly, Half-yearly, Yearly. The real prices must come from the owner (the seeded 1000/2700/5000/9000 are placeholders).
-* Owner-controlled discounts for festivals, New Year and the gym's anniversary (the Offers feature already exists).
+**How a new member joins in real life (this is the flow to build)**
+1. A visitor walks in and asks about joining. The owner explains plans and prices. Many visitors only ask and leave, so **nothing is created for them**.
+2. Only when the visitor says "I'll join today" does the owner tap **Add member**. A **QR code** appears on the owner's screen.
+3. The visitor scans the QR with their own phone and fills a short **basic-info form** themselves (the owner no longer types it or hands over his computer).
+4. The visitor pays **at the same moment** via the reception UPI QR (or cash). The **UTR / transaction ID field is OPTIONAL**, never mandatory: typing a 12-digit UTR or an alphanumeric ID is not customer friendly, and the owner already gets the payment notification on his phone.
+5. The submitted form appears on the owner's screen as **"Waiting for approval"**. The owner checks the details and the payment notification, then taps **Approve**, choosing the plan with one tap (Monthly / Quarterly / Half-yearly / Yearly). The expiry date is calculated automatically from the plan.
+6. On approval the app creates the member, gives them a **machine user ID**, and pushes name + ID + access to the BioMax machine. The fingerprint itself **cannot** come through a form or a phone: the member places their finger on the machine **once**, and the owner picks that user ID on the machine. After that, renewals update access automatically and the member never re-enrols.
 
-### How a new member joins in real life (this is the flow to build)
+**Renewal rule:** a renewal extends from the **current expiry date**, not from today, so nobody loses days. If the plan already lapsed, it starts today.
 
-1. A visitor walks in and asks about joining. The owner explains plans and prices. Many visitors only ask and leave, so nothing is created for them.
-2. Only when the visitor says "I'll join today" does the owner tap Add member. A QR code appears on the owner's screen.
-3. The visitor scans the QR with their own phone and fills a short basic-info form themselves (the owner no longer types it or hands over his computer).
-4. The visitor pays at the same moment via the reception UPI QR (or cash). The UTR / transaction ID field is OPTIONAL, never mandatory: typing a 12-digit UTR or an alphanumeric ID is not customer friendly, and the owner already gets the payment notification on his phone.
-5. The submitted form appears on the owner's screen as "Waiting for approval". The owner checks the details and the payment notification, then taps Approve, choosing the plan with one tap (Monthly / Quarterly / Half-yearly / Yearly). The expiry date is calculated automatically from the plan.
-6. On approval the app creates the member, gives them a machine user ID, and pushes name + ID + access to the BioMax machine. The fingerprint itself cannot come through a form or a phone: the member places their finger on the machine once, and the owner picks that user ID on the machine. After that, renewals update access automatically and the member never re-enrols.
+**The fingerprint machine:** a BioMax unit, exact model **not yet confirmed** (it shows cloud icons, and the owner says it can connect to the internet). The code in `backend/app/device.py` already speaks the eSSL / ZKTeco **ADMS push protocol** (`/iclock/*`). It has never been tested on the real unit. Most of these machines speak **plain HTTP** only.
 
-Renewal rule: a renewal extends from the current expiry date, not from today, so nobody loses days. If the plan already lapsed, it starts today.
+**The codebase today (github.com/saitejacodes/crm, last pushed commit `8d7e2a1`, 12 Nov 2026)**
+- Backend: FastAPI + SQLAlchemy 2 + Pydantic 2 + PyJWT + bcrypt (`backend/app`). Routers: auth, plans, members, payments, attendance, dashboard, me, offers, devices (+ `/iclock`). 32 pytest tests pass.
+- Frontend: React 19 + Vite + Tailwind 4 + react-router 7 (`frontend/src`). Pages: Dashboard, Members, MemberDetail, Payments, Attendance, Workouts, Offers, Plans, Machine, Team, Settings, Kiosk, Login, ChangePassword. A demo mode (`VITE_DEMO=1`) runs a fake in-browser server (`frontend/src/demo/server.ts`).
+- Deploy files: docker-compose (Postgres + API + Caddy + backup) for a VPS.
+- **The QR self-signup flow may exist only on Teja's laptop**: the pushed code has no public join endpoint, and `AddMemberModal.tsx` is still the old staff-typed form. Prompt 0 must find out which version is real.
 
-The fingerprint machine: a BioMax unit, exact model not yet confirmed (it shows cloud icons, and the owner says it can connect to the internet). The code in `backend/app/device.py` already speaks the eSSL / ZKTeco ADMS push protocol (`/iclock/*`). It has never been tested on the real unit. Most of these machines speak plain HTTP only.
+**Target deployment (decided in this plan, see Prompt 9)**
+- Database: **Neon Postgres** (free tier). Supabase also works because the app only needs plain Postgres, but read the comparison in Prompt 9.
+- Web + API: **Vercel** for the trial, on a gym-name subdomain, for the first 2–3 months.
+- The fingerprint endpoint `/iclock/*` probably needs **plain HTTP**, which Vercel cannot serve (Vercel force-redirects all HTTP to HTTPS with a 308, and this can't be turned off). Prompt 9 handles this.
+- Budget: hosting ₹0 during the free trial. Buy a paid server only after the owner approves and actually uses the app.
 
-### The codebase today (github.com/saitejacodes/crm, last pushed commit `8d7e2a1`, 12 Nov 2026)
-
-* Backend: FastAPI + SQLAlchemy 2 + Pydantic 2 + PyJWT + bcrypt (`backend/app`). Routers: auth, plans, members, payments, attendance, dashboard, me, offers, devices (+ `/iclock`). 32 pytest tests pass.
-* Frontend: React 19 + Vite + Tailwind 4 + react-router 7 (`frontend/src`). Pages: Dashboard, Members, MemberDetail, Payments, Attendance, Workouts, Offers, Plans, Machine, Team, Settings, Kiosk, Login, ChangePassword. A demo mode (`VITE_DEMO=1`) runs a fake in-browser server (`frontend/src/demo/server.ts`).
-* Deploy files: docker-compose (Postgres + API + Caddy + backup) for a VPS.
-* The QR self-signup flow may exist only on Teja's laptop: the pushed code has no public join endpoint, and `AddMemberModal.tsx` is still the old staff-typed form. Prompt 0 must find out which version is real.
-
-### Target deployment (decided in this plan, see Prompt 9)
-
-* Database: Neon Postgres (free tier). Supabase also works because the app only needs plain Postgres, but read the comparison in Prompt 9.
-* Web + API: Vercel for the trial, on a gym-name subdomain, for the first 2–3 months.
-* The fingerprint endpoint `/iclock/*` probably needs plain HTTP, which Vercel cannot serve (Vercel force-redirects all HTTP to HTTPS with a 308, and this can't be turned off). Prompt 9 handles this.
-* Budget: hosting ₹0 during the free trial. Buy a paid server only after the owner approves and actually uses the app.
+---
 
 ## RULES FOR EVERY PROMPT (Claude Code must follow these)
 
-1. Read before writing. Read every file you are about to change, plus its callers. Never rebuild a file from memory.
-2. Real data is sacred. From the moment real members are imported, never run anything that deletes, truncates, re-creates tables, or re-seeds. No `create_all` on startup in production. Every schema change is an Alembic migration that you test upgrade and downgrade on a copy of the data.
-3. The machine is sacred. Never queue a `DATA DELETE USERINFO` command unless the gym setting `device_sync_mode` is `full` and we hold a fingerprint backup for that person. Unknown machine users (people on the machine but not in our DB) must never be deleted by the app.
-4. Money is computed on the server only. The client never sends a final amount, except the owner-only custom price, which needs a reason and is logged.
-5. Time: store all timestamps as timezone-aware UTC. Calculate "today", plan dates and reports in Asia/Kolkata. Store plan start/end as `DATE` in gym local time. No mixing of naive local times with DB `now()`.
-6. Keep the owner UI simple: one primary action per screen, plain language (no "UTR verification pending" jargon on buttons), Indian formats (₹1,000, 30 Nov 2026, 10-digit phone), works at 360px, tap targets at least 44px, and nothing that needs a mouse hover.
-7. Every change keeps or adds tests. `python -m pytest -q` and `npm run build` (which runs `tsc --noEmit`) must pass before you say a step is done. Add tests for every business rule you touch.
-8. Keep the demo working. If you change an API, update `frontend/src/demo/server.ts` the same way so the demo link still shows the real flow. If a demo feature can't be kept, say so in the report.
-9. Commit per step with a clear message. Never commit `.env`, secrets, real member data or database dumps.
-10. End every prompt with a report: what changed (files), what you tested and how, what you could not do and why, and any decision Teja must make. If a decision is not settled, ask Teja; don't guess.
+1. **Read before writing.** Read every file you are about to change, plus its callers. Never rebuild a file from memory.
+2. **Real data is sacred.** From the moment real members are imported, never run anything that deletes, truncates, re-creates tables, or re-seeds. No `create_all` on startup in production. Every schema change is an **Alembic migration** that you test upgrade **and** downgrade on a copy of the data.
+3. **The machine is sacred.** Never queue a `DATA DELETE USERINFO` command unless the gym setting `device_sync_mode` is `full` **and** we hold a fingerprint backup for that person. Unknown machine users (people on the machine but not in our DB) must **never** be deleted by the app.
+4. **Money is computed on the server only.** The client never sends a final amount, except the owner-only custom price, which needs a reason and is logged.
+5. **Time:** store all timestamps as timezone-aware **UTC**. Calculate "today", plan dates and reports in **Asia/Kolkata**. Store plan start/end as `DATE` in gym local time. No mixing of naive local times with DB `now()`.
+6. **Keep the owner UI simple:** one primary action per screen, plain language (no "UTR verification pending" jargon on buttons), Indian formats (₹1,000, 30 Nov 2026, 10-digit phone), works at 360px, tap targets at least 44px, and nothing that needs a mouse hover.
+7. **Every change keeps or adds tests.** `python -m pytest -q` and `npm run build` (which runs `tsc --noEmit`) must pass before you say a step is done. Add tests for every business rule you touch.
+8. **Keep the demo working.** If you change an API, update `frontend/src/demo/server.ts` the same way so the demo link still shows the real flow. If a demo feature can't be kept, say so in the report.
+9. **Commit per step** with a clear message. Never commit `.env`, secrets, real member data or database dumps.
+10. **End every prompt with a report:** what changed (files), what you tested and how, what you could not do and why, and any decision Teja must make. If a decision is not settled, **ask Teja; don't guess.**
+
+---
 
 ## PROMPT 0 — Audit: what exists, what's done, what's missing (NO CODE CHANGES)
 
@@ -96,6 +97,8 @@ Read docs/PRODUCTION_PLAN.md fully (Context + Rules). This step is READ-ONLY: do
 4. Show me the summary table from section C and the top 10 risks from D, then STOP and wait for me.
 ```
 
+---
+
 ## PROMPT 1 — Foundations: migrations, time, config safety, scope switch
 
 ```
@@ -129,6 +132,8 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules) and docs/AUDIT.md first.
 Run all tests + build, commit "foundations: alembic, utc time, prod config guard, member app switch, safe counters", report.
 ```
 
+---
+
 ## PROMPT 2 — Existing gym data: importing the 80–100 current members and linking the machine
 
 This is the most important prompt. The gym is not new: real people are training there today with expiry dates on paper and fingerprints on the BioMax machine. Go-live must not lock anyone out, delete anyone's fingerprint or make them re-enrol.
@@ -160,8 +165,7 @@ GOAL: on go-live day the owner can get every current member into the app in abou
 3. Import screen: Owner → Members → "Bring in existing members" (a step-by-step wizard)
    Step 1, Prepare: explains in two sentences what will happen. Download a CSV/Excel template with columns:
      name*, phone*, machine_user_id, plan* (Monthly/Quarterly/Half-yearly/Yearly), paid_till* (DD-MM-YYYY), joined_on (DD-MM-YYYY), sex, father_or_husband_name, dob, height_cm, weight_kg, address, preferred_timing, purpose, last_amount_paid, notes
-     Only the starred columns are required: the owner can fill the rest later from the paper forms.
-   Step 2, Choose a way:
+     Only the starred columns are required: the owner can fill the rest later from the paper forms.   Step 2, Choose a way:
      A. Upload the filled CSV/XLSX (accept both; parse dates DD-MM-YYYY, DD/MM/YYYY, YYYY-MM-DD; phones with +91, spaces or dashes; trim; title-case names).
      B. Quick entry on the phone: one member per screen, with a big form (name, phone, machine user ID chosen from the unlinked machine-user list with search, plan as 4 buttons, paid-till date picker, Save & next). Built for the owner sitting with the paper register.
      C. Start from the machine: the list of machine users (from step 2); for each, tap and fill phone + plan + paid-till.
@@ -191,6 +195,8 @@ GOAL: on go-live day the owner can get every current member into the app in abou
 
 Commit, then report with screenshots of each wizard step at 360px.
 ```
+
+---
 
 ## PROMPT 3 — The QR "Add member" flow (visitor fills, owner approves)
 
@@ -247,6 +253,8 @@ Update demo/server.ts so the demo shows the QR flow (in the demo, a "Simulate vi
 Commit, report with phone screenshots of the public form and each owner step.
 ```
 
+---
+
 ## PROMPT 4 — Renewals, payments and the owner's money view
 
 ```
@@ -261,6 +269,8 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules) first.
 7. Tests for all of the above.
 Commit, report.
 ```
+
+---
 
 ## PROMPT 5 — Owner dashboard: simplify and make it the owner's daily screen
 
@@ -287,6 +297,8 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules) first. Use the frontend-design ap
 Commit, report.
 ```
 
+---
+
 ## PROMPT 6 — WhatsApp reminders and messages (free, one tap)
 
 ```
@@ -311,6 +323,8 @@ Fully automatic WhatsApp needs the WhatsApp Business (Meta Cloud) API, which cha
 Commit, report.
 ```
 
+---
+
 ## PROMPT 7 — Login and account fixes
 
 ```
@@ -318,7 +332,7 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules) first. Before changing anything, 
 
 1. Stay logged in reliably: in auth.tsx, only clear the token when /api/auth/me returns 401. On a network error or 5xx, keep the token, show "Can't reach the server. Retry", and retry. Test this with the network offline.
 2. Sessions: move from a 30-day JWT in localStorage to an access token (about 1 hour) + a refresh token in an httpOnly, Secure, SameSite=Lax cookie (30 days, rotated on use, stored hashed in a sessions table with device name/IP/last used). Add a User.token_version: changing the password, disabling the user or "Log out of all devices" bumps it and kills every session. If cookies are a problem on the chosen host (API and web on different domains), keep both on the same domain (/api on the same origin, see Prompt 9) rather than weakening this.
-3. Brute force: limit failed logins to 5 per phone per 15 minutes and 20 per IP per 15 minutes, then "Too many attempts. Try again in 15 minutes." Log failed logins. Use the same generic error message for a wrong phone and a wrong password.
+3. Brute force: limit failed logins to 5 per phone per 15 minutes and 20 per IP per 15 minutes, then "Too many attempts. Try again in 15 minutes." The audit found a limiter already exists but keeps its counts in server memory, which resets on every Vercel cold start and isn't shared between instances. Move the counts into the database (a login_attempts table, or a generic rate_limits table also used by the public join endpoints in Prompt 3), with old rows cleaned up automatically. Log failed logins. Use the same generic error message for a wrong phone and a wrong password.
 4. Login page: a phone field with a fixed "+91" prefix and a numeric keypad (accepts a pasted +91 / 0 / spaces), a show/hide password eye, Enter to submit, a disabled button while busy, autocomplete attributes so Android/Chrome save the password, the gym logo, and no member hints in this phase. "Forgot password?" → "Ask the owner to reset it" for staff; for the owner: the manage command, plus an optional recovery code shown once at setup (store a hash) or an email reset if Teja configures SMTP (ask).
 5. Owner can reset staff passwords (exists, but check it). Staff are forced to change their password on first login (must_change_password flag). Password rules: at least 8 characters, not equal to the phone number, not in a small common-password list.
 6. Roles: verify every owner-only endpoint returns 403 for staff and trainers (add a parametrised test over all routes), and that the money figures never reach staff in any response (dashboard, payments, exports).
@@ -326,6 +340,8 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules) first. Before changing anything, 
 8. Remove the default owner 9999999999/admin123 from production paths entirely (Prompt 1 covers startup; also check README and docs).
 Commit, report.
 ```
+
+---
 
 ## PROMPT 8 — Fingerprint machine: make it real
 
@@ -339,6 +355,8 @@ Read docs/PRODUCTION_PLAN.md (Context + Rules), backend/app/device.py and the te
 5. Tests with recorded real request bodies from the machine (Teja captures them on day 1 from the API log; add a debug flag that logs raw /iclock bodies to a table for 7 days).
 Commit, report.
 ```
+
+---
 
 ## PROMPT 9 — Database + hosting: Neon (or Supabase) and Vercel, done properly
 
@@ -368,7 +386,9 @@ HOSTING
 Commit, report.
 ```
 
-Neon vs Supabase, short version (for Teja): the app only needs plain Postgres, because it has its own login, so Supabase's extra features (Auth, Storage, realtime) wouldn't be used. Neon's free tier gives 1 GB, scales to zero and wakes automatically, and lets you restore to any point in the last 6 hours. Supabase's free tier gives 500 MB, pauses after about a week of low activity (you resume it by hand), and has no backups. Pick Neon unless you specifically want Supabase's table editor or file storage (for member photos later). Either way, keep the daily GitHub Actions backup.
+**Neon vs Supabase, short version (for Teja):** the app only needs plain Postgres, because it has its own login, so Supabase's extra features (Auth, Storage, realtime) wouldn't be used. Neon's free tier gives 1 GB, scales to zero and wakes automatically, and lets you restore to any point in the last 6 hours. Supabase's free tier gives 500 MB, pauses after about a week of low activity (you resume it by hand), and has no backups. **Pick Neon** unless you specifically want Supabase's table editor or file storage (for member photos later). Either way, keep the daily GitHub Actions backup.
+
+---
 
 ## PROMPT 10 — Final production check (do this last, with fresh eyes)
 
@@ -389,8 +409,9 @@ Read docs/PRODUCTION_PLAN.md and every docs/*.md. Act as a strict reviewer who d
 7. Final report: everything done, what's left, known limits, monthly running cost (₹0 trial; what costs money after), and a list of things for the members' app phase.
 ```
 
-## Decisions Teja should settle with the owner (Claude Code will ask about these)
+---
 
+## Decisions Teja should settle with the owner (Claude Code will ask about these)
 1. The real prices for Monthly / Quarterly / Half-yearly / Yearly, and whether a month means a calendar month or 30 days.
 2. The BioMax model number + a photo of its Comm / Cloud Server menu.
 3. Paper register format, so the import template matches it. (The joining form is known, see the section at the end; still need a photo of the register/book where renewals and paid-till dates are written, if there is one.)
@@ -398,14 +419,16 @@ Read docs/PRODUCTION_PLAN.md and every docs/*.md. Act as a strict reviewer who d
 5. Message languages: English only, or Telugu/Hindi too? Who checks the translations?
 6. Neon or Supabase (recommendation: Neon), and where daily backups go (Google Drive, R2, or a private repo).
 7. After the trial: the Cloudflare + own domain option, or a small VPS, for the machine connection.
+
 8. The full Terms & Conditions text (part of it is hidden in the photo Teja shared). The T&C stays in English only (decided).
 9. Gym address and phones for the app: the paper form says "Plot No.591, Vinayaka Hills, Phase-2, Almasguda, R.R. Dist." with 9666497747 and 9666645114, but the repo's .env.example has a B.N Reddy Nagar address and only 9666645114. Which is correct?
 
-### Already decided
+Already decided:
+- The gym does NOT pause or freeze memberships, so there is no pause feature.
+- The Terms & Conditions are in English only. Don't translate them.
+- The owner and the desk staff are the SAME person. At launch there is exactly ONE login: the owner. Don't build anything new for staff or trainer accounts; hide "Staff and trainers" from the nav (keep the code and the role checks working, so a staff login can be added later). Don't show "Recorded by <staff>" columns or staff filters in the owner UI for now. Any "owner/staff" in the prompts above means the owner.
 
-* The gym does NOT pause or freeze memberships, so there is no pause feature.
-* The Terms & Conditions are in English only. Don't translate them.
-* The owner and the desk staff are the SAME person. At launch there is exactly ONE login: the owner. Don't build anything new for staff or trainer accounts; hide "Staff and trainers" from the nav (keep the code and the role checks working, so a staff login can be added later). Don't show "Recorded by <staff>" columns or staff filters in the owner UI for now. Any "owner/staff" in the prompts above means the owner.
+---
 
 ## The gym's paper joining form (from a photo Teja shared)
 
@@ -414,7 +437,6 @@ Header: SV FITNESS GYM, Fitness & Cardio Centre, Ladies & Gents. Plot No.591 Vin
 Fields, in this order: Name · Father's Name/Husband's Name · Date of Birth · Age · Educational Qualification · Purpose of Joining · Date of Joining · Preferred Timings · Residential Address · Phone · Sex (Male / Female) · Height (cms) · Weight (kgs) · a photo box. (The handwritten number in the photo box is NOT used by the app; ignore it.)
 
 Terms & Conditions (items 8–15 are partly hidden in the photo; get the full text from the owner):
-
 1. Dress code: track / T-shirt & lower is a must.
 2. Chewing tobacco, gutkhas, bubblegum is strictly prohibited.
 3. Payment should be made within the due date.
@@ -427,13 +449,13 @@ Terms & Conditions (items 8–15 are partly hidden in the photo; get the full te
 10. Membership: the applicant should sign the application after abiding by the above.
 11. Management is not responsible for any kind of health hazards during the time spent in the gym.
 12. Health problems should be informed to the instructor before joining, else management is not responsible.
-13. If members are waiting for an opportunity on the joggers, make way for others after fifteen minutes. Ends with: Applicant Signature · SV Fitness Gym Signature.
+13. If members are waiting for an opportunity on the joggers, make way for others after fifteen minutes.
+Ends with: Applicant Signature · SV Fitness Gym Signature.
 
 Use for the app:
-
-* The QR join form fields (Prompt 3) and the import columns (Prompt 2) follow this form.
-* Seed the T&C text in Settings from this list (marked "please confirm" until the owner checks the hidden lines).
-* Rule 7 means the gym timings in Settings need a "Sundays & festivals: morning only" line, and the WhatsApp templates should use {timings}.
-* Rule 6 ("not refundable") means the void action in Prompt 4 is for MISTAKES only. Label it "Recorded by mistake", not "Refund".
-* Rule 3 ("payment within due date") matches the reminder rules in Prompt 6.
-* Update GYM_ADDRESS / GYM_PHONE defaults once Teja confirms decision 9.
+- The QR join form fields (Prompt 3) and the import columns (Prompt 2) follow this form.
+- Seed the T&C text in Settings from this list (marked "please confirm" until the owner checks the hidden lines).
+- Rule 7 means the gym timings in Settings need a "Sundays & festivals: morning only" line, and the WhatsApp templates should use {timings}.
+- Rule 6 ("not refundable") means the void action in Prompt 4 is for MISTAKES only. Label it "Recorded by mistake", not "Refund".
+- Rule 3 ("payment within due date") matches the reminder rules in Prompt 6.
+- Update GYM_ADDRESS / GYM_PHONE defaults once Teja confirms decision 9.

@@ -2,6 +2,8 @@
 
 Prompt 0 of `docs/PRODUCTION_PLAN.md`. This step is read-only: the only file added is this one.
 
+**Update, 30 Nov 2026:** re-checked against the updated plan. The only change that affects this audit is Prompt 7.3 (rate-limit counts move into the database); row 7.3 and the rate-limit risk are updated. The "Already decided" list and the paper joining form are unchanged. The 6 local commits are now pushed to `origin/claude/repo-review-63ec0c`.
+
 - **Date:** 30 Nov 2026
 - **Branch:** `claude/repo-review-63ec0c`
 - **HEAD:** `c872932`
@@ -215,7 +217,7 @@ Run against a local SQLite database with 7 made-up members. Every owner screen w
 |---|---|---|---|
 | 7.1 | Only log out on a 401 | Missing | `auth.tsx:19` |
 | 7.2 | Access token plus refresh cookie, sessions table | Missing | 30-day JWT in localStorage (`config.py:8`) |
-| 7.3 | 5 per phone / 20 per IP, logged, generic message | Partial | 5 / 30, in-memory, not logged (`ratelimit.py:54-55`) |
+| 7.3 | 5 per phone / 20 per IP, counts in the database (shared with the join endpoints), logged, generic message | Partial | 5 / 30, kept in server memory, not logged (`ratelimit.py:54-55`). The updated plan moves the counts into a DB table. |
 | 7.4 | Login page | Done | `Login.tsx:59-66` (also 7.7) |
 | 7.5 | Staff reset, forced change, 8-character rule | Partial | 6-character minimum; forced change by default-password check |
 | 7.6 | Route × role 403 test, no money to staff | Partial | Some role tests; owner-only money in `dashboard.py:60` |
@@ -279,7 +281,7 @@ Run against a local SQLite database with 7 made-up members. Every owner screen w
 | `func.now()` UTC vs naive IST `now_local()` | **Confirmed** | `models.py:22,86,104,131,162,187`; `services.py:16-17`; `routers/payments.py:31-33`; dashboard revenue |
 | `create_all` on start, no Alembic | **Confirmed** | `main.py:29`; README:94 |
 | Default JWT secret and `admin123`; nothing stops production | **Partly refuted** | `config.py:7,10` defaults remain, but `production_problems()` (`config.py:29`, `main.py:26-28`) refuses to start on a non-SQLite DB. `OWNER_PASSWORD` is still read at every start (`main.py:34`). README:69 still documents it. |
-| No login rate limit | **Refuted** | `ratelimit.py:54-55`, `routers/auth.py:22-24`. It is in memory, so it does nothing across serverless instances (Vercel). |
+| No login rate limit | **Refuted** | `ratelimit.py:54-55`, `routers/auth.py:22-24`. It is in memory, so it does nothing across serverless instances (Vercel). The updated plan (Prompt 7.3) moves it into the database. |
 | "Renew in the app" text | **Confirmed** | `pages/Dashboard.tsx:30-31` |
 | `duration_days` vs calendar months | **Confirmed, decision for Teja** | `models.py:66`, `services.py:81`, `main.py` `DEFAULT_PLANS` |
 | `User.phone` globally unique | **Confirmed** | `models.py:17`; also blocks the join flow (`join.py:38`) |
@@ -323,5 +325,5 @@ Run against a local SQLite database with 7 made-up members. Every owner screen w
 5. Messages in English only, or Telugu and Hindi too? Who checks the translations?
 6. What is the full Terms & Conditions text? The photo cuts part of it off.
 7. Which address and phone numbers should the app use? The paper form says Almasguda, 9666497747 / 9666645114; `.env.example` says B.N Reddy Nagar.
-8. Can I push the 5 local commits to GitHub now, so the QR work isn't only on this laptop?
+8. ~~Can I push the local commits?~~ Done: pushed to the branch `claude/repo-review-63ec0c`.
 9. Should the photo and drawn signature on the join form stay (optional), or go, in favour of the plan's typed name?
