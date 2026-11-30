@@ -20,7 +20,8 @@ from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..services import (
-    add_member, audit, get_gym, mark_verified, member_status, now_utc, require_found, to_local, today_local,
+    add_member, audit, get_gym, mark_verified, member_status, next_device_pin, now_utc, require_found, to_local,
+    today_local,
 )
 
 router = APIRouter(prefix="/api/members", tags=["members"])
@@ -288,6 +289,24 @@ def change_end_date(member_id: int, body: EndDateIn, owner: User = Depends(requi
     audit(db, owner, "end_date_change", "member", m.id, {"paid_till": old_end}, {"paid_till": new}, body.reason)
     db.flush()
     db.refresh(m)
+    sync_member(db, m)
+    db.commit()
+    return member_out(m, get_gym(db).expiry_alert_days)
+
+
+@router.post("/{member_id}/new-machine-id", response_model=MemberOut)
+def new_machine_id(member_id: int, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """Their machine ID belongs to someone else on the machine. Give them a free one; nothing on the
+    machine is changed until the sync mode allows adding."""
+    m = _owner_member(db, member_id)
+    old = m.device_pin
+    for du in db.scalars(select(DeviceUser).where(DeviceUser.member_id == m.id)):
+        du.member_id = None
+    m.device_pin, m.device_enabled = None, None
+    db.flush()
+    m.device_pin = next_device_pin(db)
+    audit(db, owner, "machine_id_change", "member", m.id, {"pin": old}, {"pin": m.device_pin})
+    db.flush()
     sync_member(db, m)
     db.commit()
     return member_out(m, get_gym(db).expiry_alert_days)

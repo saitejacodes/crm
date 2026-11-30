@@ -6,17 +6,21 @@ import { ApiError } from "../api";
 type Role = "owner" | "staff" | "trainer" | "member";
 interface U { id: number; name: string; phone: string; email: string | null; pw: string; role: Role; is_active: boolean }
 interface Adm { guardian_name: string; qualification: string; purpose: string; preferred_timings: string; height_cm: number; weight_kg: number; photo: string | null; signature: string; terms_accepted_at: string }
-interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm }
+interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm;
+  pin: string | null; source: "desk" | "qr_join" | "import" }
 interface P { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
-interface MS { id: number; member_id: number; plan_id: number; start_date: string | null; end_date: string | null; amount: number; list_price: number; discount: number; offer_id: number | null; discount_note: string | null; status: string; created_at: string }
+interface MS { id: number; member_id: number; plan_id: number; start_date: string | null; end_date: string | null; amount: number; list_price: number; discount: number; offer_id: number | null; discount_note: string | null; status: string; created_at: string; source?: "app" | "import" | "adjustment" }
 interface PAY { id: number; member_id: number; membership_id: number; amount: number; method: string; utr: string | null; status: string; note: string | null; receipt_no: string | null; created_at: string; verified_at: string | null }
 interface A { id: number; member_id: number; day: string; check_in_at: string; method: string }
 interface O { id: number; name: string; kind: "percent" | "flat"; value: number; starts_on: string; ends_on: string; plan_ids: number[]; code: string | null; new_members_only: boolean; is_active: boolean }
 interface PU { id: number; pin: string; member_id: number | null; punched_at: string; result: string }
+/** someone on the fingerprint machine, as the machine reported them */
+interface DU { id: number; pin: string; name: string; privilege: number; fp: boolean; member_id: number | null; ignored: boolean }
+type Mode = "off" | "add_only" | "full";
 interface DB {
   v: number; seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
-  device: { serial: string; name: string; added: boolean } | null; punches: PU[];
+  device: { serial: string; name: string; added: boolean } | null; punches: PU[]; du: DU[]; sync_mode: Mode;
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
@@ -40,7 +44,7 @@ const fail = (status: number, msg: string): never => { throw new ApiError(status
 function seed(): DB {
   const t = today();
   const db: DB = {
-    v: 1, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [],
+    v: 2, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [], du: [], sync_mode: "off",
     device: { serial: "CQZ7232460123", name: "Entrance", added: true },
     gym: { gym_name: "SV Fitness Gym", upi_id: "svfitness@okaxis", upi_payee_name: "SV Fitness Gym", phone: "9666645114", address: "Shivaji Marg, Vinayaka Hills, Vignanapuri Teachers Colony, B.N Reddy Nagar, Hyderabad 500112", timings: "Mon to Sat 5 AM to 9 PM, Sun 6 AM to 10 AM", expiry_alert_days: 7 },
   };
@@ -64,7 +68,8 @@ function seed(): DB {
   for (const [name, phone, pn, tr, shift, fp] of people) {
     const u = user(name, phone, "member", phone);
     const m: M = { id: ++n, user_id: u.id, code: "M" + String(n).padStart(4, "0"), gender: null, dob: null, address: null, emergency_contact: null,
-      joined_on: addDays(t, Math.min(shift, 0) - 5), trainer_id: tr?.id ?? null, notes: null, device_enabled: pn && shift > -40 ? true : null, fp };
+      joined_on: addDays(t, Math.min(shift, 0) - 5), trainer_id: tr?.id ?? null, notes: null, device_enabled: pn && shift > -40 ? true : null, fp,
+      pin: String(20 + n), source: "desk" };
     db.members.push(m);
     if (pn) {
       const p = plan(pn), start = addDays(t, shift);
@@ -86,10 +91,15 @@ function seed(): DB {
   for (const [nm, h, mi] of [["Mohammed Irfan", 6, 2], ["Sai Charan", 6, 15], ["Ravi Kumar", 6, 41], ["Lakshmi Prasad", 7, 20]] as [string, number, number][]) {
     const m = mem(nm);
     db.att.push({ id: id(), member_id: m.id, day: t, check_in_at: stamp(t, h, mi), method: "finger" });
-    db.punches.push({ id: id(), pin: String(m.id), member_id: m.id, punched_at: stamp(t, h, mi), result: "ok" });
+    db.punches.push({ id: id(), pin: m.pin!, member_id: m.id, punched_at: stamp(t, h, mi), result: "ok" });
   }
   const vik = mem("Vikram Singh");
-  db.punches.push({ id: id(), pin: String(vik.id), member_id: vik.id, punched_at: stamp(t, 7, 5), result: "expired" });
+  db.punches.push({ id: id(), pin: vik.pin!, member_id: vik.id, punched_at: stamp(t, 7, 5), result: "expired" });
+  // who is on the machine: the members it already knows, plus people the app has never heard of
+  for (const m of db.members) if (m.device_enabled) db.du.push({ id: id(), pin: m.pin!, name: db.users.find((u) => u.id === m.user_id)!.name.toUpperCase().slice(0, 24), privilege: 0, fp: m.fp, member_id: m.id, ignored: false });
+  for (const [pin, name, pri, fp] of [["1", "ADMIN", 14, true], ["11", "SRINIVAS K", 0, true], ["12", "NAGARAJU", 0, true], ["15", "PADMA", 0, false]] as [string, string, number, boolean][])
+    db.du.push({ id: id(), pin, name, privilege: pri, fp, member_id: null, ignored: false });
+  db.punches.push({ id: id(), pin: "12", member_id: null, punched_at: stamp(t, 6, 30), result: "unknown" });
   // workouts
   db.workouts[mem("Ravi Kumar").id] = { workout: "Mon: Chest and triceps, bench 4x8\nTue: Back and biceps, deadlift 3x5\nWed: Legs, squat 4x6\nThu: Shoulders\nFri: Arms and core\nSat: 30 min cardio\nSun: Rest", diet: "140 g protein a day. Eggs and paneer at breakfast.", trainer_id: arjun.id, updated_at: stamp(addDays(t, -9), 10, 0) };
   db.workouts[mem("Priya Sharma").id] = { workout: "Mon: Full body circuit, 3 rounds\nTue: 25 min incline walk\nWed: Full body circuit, 3 rounds\nThu: 25 min incline walk\nFri: Full body circuit, 3 rounds\nSat: Yoga or a long walk\nSun: Rest", diet: "Two litres of water a day. Dal and sprouts at lunch.", trainer_id: kavya.id, updated_at: stamp(addDays(t, -10), 10, 0) };
@@ -111,7 +121,7 @@ function seed(): DB {
 
 let db: DB = load();
 function load(): DB {
-  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 1) return d; } } catch { /* storage blocked */ }
+  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 2) return d; } } catch { /* storage blocked */ }
   return seed();
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* in-memory only */ } }
@@ -140,7 +150,7 @@ function memberOut(m: M) {
   const u = userOf(m), tr = m.trainer_id ? db.users.find((x) => x.id === m.trainer_id) : null;
   return { id: m.id, user_id: u.id, code: m.code, name: u.name, phone: u.phone, email: u.email, gender: m.gender, dob: m.dob, address: m.address,
     emergency_contact: m.emergency_contact, joined_on: m.joined_on, trainer_id: m.trainer_id, trainer_name: tr?.name ?? null, notes: m.notes,
-    is_active: u.is_active, device_enabled: m.device_enabled, has_fingerprint: m.fp, admission_done: !!m.adm, ...status(m) };
+    is_active: u.is_active, device_enabled: m.device_enabled, device_pin: m.pin, source: m.source, has_fingerprint: m.fp, admission_done: !!m.adm, ...status(m) };
 }
 function admOut(m: M) {
   const u = userOf(m), a = m.adm;
@@ -168,7 +178,7 @@ function join(b: Body) {
   db.users.push(nu);
   const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
   const m: M = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: String(b.gender), dob, address, emergency_contact: null,
-    joined_on: today(), trainer_id: null, notes: null, device_enabled: null, fp: false,
+    joined_on: today(), trainer_id: null, notes: null, device_enabled: null, fp: false, pin: nextPin(), source: "qr_join",
     adm: { guardian_name: guardian, qualification: qual, purpose, preferred_timings: timings, height_cm: h, weight_kg: w,
       photo: (b.photo as string) || null, signature: String(b.signature), terms_accepted_at: nowStamp() } };
   db.members.push(m);
@@ -217,11 +227,18 @@ function verify(p: PAY) {
   if (ms) activate(ms);
   syncDevice(memberById(p.member_id));
 }
+const nextPin = () => String(Math.max(0, ...db.members.map((x) => Number(x.pin) || 0), ...db.du.map((x) => Number(x.pin) || 0)) + 1);
+const wantsAccess = (m: M) => userOf(m).is_active && ["active", "expiring"].includes(status(m).status);
 function syncDevice(m: M): string {
   if (!db.device?.added) return "no_device";
-  const want = userOf(m).is_active && ["active", "expiring"].includes(status(m).status);
+  if (db.sync_mode === "off") return "sync_off";
+  if (!m.pin) return "no_pin";
+  const want = wantsAccess(m);
   if (want && m.device_enabled !== true) { m.device_enabled = true; return "enabled"; }
-  if (!want && m.device_enabled === true) { if (!m.fp) return "needs_fingerprint_backup"; m.device_enabled = false; return "disabled"; }
+  if (!want && m.device_enabled === true) {
+    if (db.sync_mode === "add_only") return "kept_add_only";
+    if (!m.fp) return "needs_fingerprint_backup"; m.device_enabled = false; return "disabled";
+  }
   return "unchanged";
 }
 function newMembership(m: M, p: P, q: Q, statusVal: string): MS {
@@ -262,7 +279,7 @@ const kioskToken = (offset = 0) => { const w = Math.floor(Date.now() / 60000) - 
 export function demoPunch(memberId: number) {
   const m = memberById(memberId), at = nowStamp(), st = status(m).status;
   const result = !userOf(m).is_active ? "disabled" : ["expired", "new"].includes(st) ? "expired" : "ok";
-  db.punches.push({ id: nid(), pin: String(m.id), member_id: m.id, punched_at: at, result });
+  db.punches.push({ id: nid(), pin: m.pin ?? String(m.id), member_id: m.id, punched_at: at, result });
   if (result === "ok") checkIn(m, "finger", at);
   if (m.device_enabled === null) m.device_enabled = true;
   save();
@@ -296,7 +313,7 @@ export async function demoApi(method: string, url: string, body: Body | undefine
 }
 
 function route(method: string, s: string[], q: URLSearchParams, b: Body, token: string | null): unknown {
-  const [a, b1, b2] = s;
+  const [a, b1, b2, b3] = s;
   const M_ = method;
   if (a === "public" && b1 === "gym") return { gym_name: db.gym.gym_name, phone: db.gym.phone, address: db.gym.address, timings: db.gym.timings, member_app: MEMBER_APP };
   if (a === "auth" && b1 === "login") {
@@ -361,29 +378,30 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     if (!b1 && M_ === "GET") {
       let list = db.members.filter((m) => u.role !== "trainer" || m.trainer_id === u.id).map(memberOut);
       const ql = (q.get("q") ?? "").toLowerCase();
-      if (ql) list = list.filter((m) => `${m.name} ${m.phone} ${m.code}`.toLowerCase().includes(ql));
+      if (ql) list = list.filter((m) => `${m.name} ${m.phone} ${m.code} ${m.device_pin ?? ""}`.toLowerCase().includes(ql));
       return list.sort((x, y) => x.name.localeCompare(y.name));
     }
     if (!b1 && M_ === "POST") {
       need(u, ...STAFF);
       const ph = cleanPhone(String(b.phone)); phoneOk(ph);
       if (String(b.name ?? "").trim().length < 2) fail(422, "name: enter the full name");
-      if (db.users.some((x) => x.phone === ph)) fail(409, "This phone number is already registered");
       const nu: U = { id: nid(), name: String(b.name).trim(), phone: ph, email: null, pw: (b.password as string) || ph, role: "member", is_active: true };
       db.users.push(nu);
       const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
-      const m: M = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: (b.gender as string) || null, dob: null, address: null, emergency_contact: null, joined_on: today(), trainer_id: (b.trainer_id as number) || null, notes: null, device_enabled: null, fp: false };
+      const m: M = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: (b.gender as string) || null, dob: null, address: null, emergency_contact: null, joined_on: today(), trainer_id: (b.trainer_id as number) || null, notes: null, device_enabled: null, fp: false, pin: nextPin(), source: "desk" };
       db.members.push(m);
       if (b.plan_id) deskPayment(m, { plan_id: Number(b.plan_id), method: (b.payment_method as string) || "cash", utr: b.utr as string }, u);
       return memberOut(m);
     }
+    if (b1 === "phone-check") { need(u, ...STAFF); const ph = cleanPhone(q.get("phone") ?? ""); return db.members.filter((m) => userOf(m).phone === ph && m.id !== Number(q.get("exclude_id"))).map((m) => ({ id: m.id, code: m.code, name: userOf(m).name })); }
     const m = memberById(Number(b1));
     if (u.role === "trainer" && m.trainer_id !== u.id) fail(403, "This member is not assigned to you");
+    if (["end-date", "left", "back", "merge", "new-machine-id"].includes(b2)) { need(u, "owner"); return ownerTool(m, b2, b); }
     if (!b2 && M_ === "GET") return memberOut(m);
     if (!b2 && M_ === "PATCH") {
       need(u, ...STAFF);
       const mu = userOf(m);
-      if (b.phone) { const ph = cleanPhone(String(b.phone)); phoneOk(ph); if (ph !== mu.phone && db.users.some((x) => x.phone === ph)) fail(409, "This phone number is already registered"); mu.phone = ph; }
+      if (b.phone) { const ph = cleanPhone(String(b.phone)); phoneOk(ph); mu.phone = ph; }
       if (b.name) mu.name = String(b.name);
       if (b.is_active !== undefined) mu.is_active = !!b.is_active;
       if (b.password) mu.pw = String(b.password);
@@ -427,6 +445,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   }
 
   if (a === "dashboard") { need(u, ...STAFF); return dashboard(u); }
+  if (a === "import") { need(u, "owner"); return importRoute(b1, b); }
   if (a === "settings") {
     if (M_ === "PUT") { need(u, "owner"); if (b.upi_id && !String(b.upi_id).includes("@")) fail(422, "UPI ID looks wrong (should be like name@bank)"); Object.assign(db.gym, b); }
     return db.gym;
@@ -434,7 +453,8 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
 
   if (a === "devices") {
     need(u, ...STAFF);
-    const dev = () => db.device ? [{ id: 1, serial: db.device.serial, name: db.device.name, is_active: db.device.added, last_seen: nowStamp(), online: true, pending_commands: 0 }] : [];
+    const dev = () => db.device ? [{ id: 1, serial: db.device.serial, name: db.device.name, is_active: db.device.added, last_seen: nowStamp(), online: true, pending_commands: 0,
+      users_on_machine: db.du.length, with_fingerprint: db.du.filter((x) => x.fp).length, linked: db.du.filter((x) => x.member_id).length, unlinked: db.du.filter((x) => !x.member_id && !x.ignored).length }] : [];
     if (!b1 && M_ === "GET") return dev();
     if (b1 === "punches") return [...db.punches].sort((x, y) => y.punched_at.localeCompare(x.punched_at)).slice(0, 30).map((p) => {
       const m = p.member_id ? memberById(p.member_id) : null; return { ...p, member_name: m ? userOf(m).name : null, member_code: m?.code ?? null };
@@ -443,15 +463,17 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       const cannot = [], notEn = [];
       for (const m of db.members) {
         const want = userOf(m).is_active && ["active", "expiring"].includes(status(m).status);
-        const row = { id: m.id, code: m.code, name: userOf(m).name, pin: String(m.id) };
+        const row = { id: m.id, code: m.code, name: userOf(m).name, pin: m.pin ?? "" };
         if (!want && m.device_enabled && !m.fp) cannot.push(row);
         if (want && !m.fp) notEn.push(row);
       }
       return { cannot_block: cannot, not_enrolled: notEn };
     }
     need(u, "owner");
+    const machine = machineRoute(M_, b1, b2, b3, q, b);
+    if (machine !== undefined) return machine;
     if (b1 === "sync") { const c: Record<string, number> = {}; for (const m of db.members) { const r = syncDevice(m); c[r] = (c[r] ?? 0) + 1; } return c; }
-    if (M_ === "POST") { db.device = { serial: String(b.serial), name: String(b.name || "Entrance"), added: true }; for (const m of db.members) syncDevice(m); return dev()[0]; }
+    if (M_ === "POST" && !b1) { db.device = { serial: String(b.serial), name: String(b.name || "Entrance"), added: true }; for (const m of db.members) syncDevice(m); return dev()[0]; }
     if (M_ === "DELETE") { if (db.device) db.device.added = false; return { ok: true }; }
   }
 
@@ -511,7 +533,8 @@ function dashboard(u: U) {
     expiring: outs.filter((o) => o.status === "expiring").sort((a, b) => a.days_left! - b.days_left!),
     recently_expired: outs.filter((o) => o.status === "expired" && o.days_left! >= -30).sort((a, b) => b.days_left! - a.days_left!),
     new_joins: outs.filter((o) => o.status === "new" && !db.pays.some((p) => p.member_id === o.id && p.status === "pending")).sort((a, b) => b.joined_on.localeCompare(a.joined_on) || b.id - a.id).slice(0, 20),
-    new_this_month: db.members.filter((m) => m.joined_on.slice(0, 7) === t.slice(0, 7)).length,
+    new_this_month: db.members.filter((m) => m.joined_on.slice(0, 7) === t.slice(0, 7) && m.source !== "import").length,
+    machine: { sync_mode: db.sync_mode, has_device: !!db.device?.added },
     blocked_punches_today: [...new Map(db.punches.filter((p) => p.result !== "ok" && p.result !== "unknown" && p.punched_at.startsWith(t)).map((p) => {
       const m = memberById(p.member_id!); return [m.id, { member_id: m.id, name: userOf(m).name, code: m.code, phone: userOf(m).phone, at: p.punched_at }];
     })).values()],
@@ -529,4 +552,196 @@ function dashboard(u: U) {
     data.revenue_today = db.pays.filter((p) => p.status === "verified" && p.verified_at?.startsWith(t)).reduce((s, p) => s + p.amount, 0);
   }
   return data;
+}
+
+/* ---------------- existing members and the machine (mirror routers/imports.py, devices.py, members.py) ---------------- */
+function duOut(x: DU) {
+  const m = x.member_id ? db.members.find((y) => y.id === x.member_id) : null;
+  return { id: x.id, device_id: 1, pin: x.pin, name: x.name, privilege: x.privilege, has_fingerprint: x.fp, template_count: x.fp ? 1 : 0,
+    last_seen_at: nowStamp(), ignored: x.ignored, member: m ? { id: m.id, code: m.code, name: userOf(m).name } : null };
+}
+function removalPreview() {
+  const would = [], latestEnd = (m: M) => msOf(m).filter((x) => x.status === "active").map((x) => x.end_date!).sort().pop() ?? null;
+  let noBackup = 0;
+  for (const m of db.members) {
+    if (!(m.device_enabled === true && m.pin && !wantsAccess(m))) continue;
+    if (!m.fp) { noBackup++; continue; }
+    would.push({ member_id: m.id, code: m.code, name: userOf(m).name, pin: m.pin, end_date: latestEnd(m), why: userOf(m).is_active ? "plan ended" : "account switched off" });
+  }
+  return { would, noBackup };
+}
+function machineRoute(M_: string, b1: string, b2: string, b3: string, q: URLSearchParams, b: Body): unknown {
+  if (b1 === "sync-mode") {
+    if (M_ === "PUT") {
+      const mode = b.mode as Mode;
+      if (!["off", "add_only", "full"].includes(mode)) fail(422, "mode: pick off, add_only or full");
+      if (mode !== "off" && (!db.device?.added || !db.du.length)) fail(400, "Read the users from the machine first.");
+      if (mode === "full" && String(b.confirm ?? "").trim().toUpperCase() !== "FULL") fail(400, "Type FULL to confirm.");
+      db.sync_mode = mode;
+      const c: Record<string, number> = {};
+      if (mode !== "off") for (const m of db.members) { const r = syncDevice(m); c[r] = (c[r] ?? 0) + 1; }
+      return { mode, sweep: c };
+    }
+    const p = removalPreview();
+    return { mode: db.sync_mode, users_read: db.du.length > 0, would_remove_today: p.would, cannot_remove_no_backup: p.noBackup };
+  }
+  if (b2 === "read-users") return { queued: 0 };  // the demo machine has already been read
+  if (b1 === "users" && !b2) {
+    const show = q.get("show") ?? "all", ql = (q.get("q") ?? "").trim().toLowerCase();
+    return db.du.filter((x) => (show === "all" || (show === "linked") === !!x.member_id) && (!ql || `${x.pin} ${x.name}`.toLowerCase().includes(ql)))
+      .sort((x, y) => Number(x.pin) - Number(y.pin)).map(duOut);
+  }
+  if (b1 === "users") {
+    const du = db.du.find((x) => x.id === Number(b2)) ?? fail(404, "Machine user not found");
+    if (b3 === "link") {
+      const m = memberById(Number(b.member_id));
+      const other = db.members.find((x) => x.pin === du.pin && x.id !== m.id);
+      if (other) fail(409, `Machine ID ${du.pin} is already ${userOf(other).name} (${other.code})`);
+      for (const x of db.du) if (x.member_id === m.id && x.id !== du.id) x.member_id = null;
+      m.pin = du.pin; m.device_enabled = true; m.fp = m.fp || du.fp;
+      du.member_id = m.id; du.ignored = false;
+    }
+    if (b3 === "unlink" && du.member_id) { const m = memberById(du.member_id); du.member_id = null; if (m.pin === du.pin) { m.pin = null; m.device_enabled = null; m.pin = nextPin(); syncDevice(m); } }
+    if (b3 === "ignore") du.ignored = !!b.ignored;
+    return duOut(du);
+  }
+  if (b1 === "go-live") {
+    const on = new Set(db.du.map((x) => x.pin)), paid = db.members.filter(wantsAccess);
+    const p = removalPreview();
+    return { mode: db.sync_mode, machine_added: !!db.device?.added, machine_online: !!db.device?.added, users_read: db.du.length > 0,
+      users_on_machine: db.du.length, unlinked_on_machine: db.du.filter((x) => !x.member_id && !x.ignored).length,
+      members: db.members.length, imported: db.members.filter((m) => m.source === "import").length, paid_now: paid.length,
+      paid_not_on_machine: paid.filter((m) => !m.pin || !on.has(m.pin)).map((m) => ({ id: m.id, code: m.code, name: userOf(m).name, pin: m.pin })),
+      would_add: paid.filter((m) => m.pin && !on.has(m.pin)).length, would_remove_today: p.would, cannot_remove_no_backup: p.noBackup,
+      id_clashes: db.members.flatMap((m) => { const du = db.du.find((x) => x.pin === m.pin && x.member_id !== m.id); return du ? [{ member_id: m.id, code: m.code, name: userOf(m).name, pin: m.pin!, machine_name: du.name }] : []; }) };
+  }
+  if (b1 === "mismatch") {
+    const day = q.get("day") || today(), ps = db.punches.filter((p) => p.punched_at.startsWith(day)).sort((x, y) => x.punched_at.localeCompare(y.punched_at));
+    const unknown = new Map<string, { pin: string; machine_name: string | null; punches: number; first: string; last: string }>();
+    const expired = new Map<number, { member_id: number; code: string; name: string; pin: string; why: string; punches: number; last: string }>();
+    for (const p of ps) {
+      if (!p.member_id) {
+        const e = unknown.get(p.pin) ?? { pin: p.pin, machine_name: db.du.find((x) => x.pin === p.pin)?.name ?? null, punches: 0, first: p.punched_at, last: p.punched_at };
+        e.punches++; e.last = p.punched_at; unknown.set(p.pin, e);
+      } else if (p.result === "expired" || p.result === "disabled") {
+        const m = memberById(p.member_id);
+        const e = expired.get(m.id) ?? { member_id: m.id, code: m.code, name: userOf(m).name, pin: p.pin, why: p.result === "disabled" ? "account switched off" : "plan ended", punches: 0, last: p.punched_at };
+        e.punches++; e.last = p.punched_at; expired.set(m.id, e);
+      }
+    }
+    return { day, punches: ps.length, unknown_on_machine: [...unknown.values()], got_in_without_plan: [...expired.values()] };
+  }
+  return undefined;
+}
+
+function ownerTool(m: M, tool: string, b: Body): unknown {
+  const reason = String(b.reason ?? "").trim();
+  if (tool === "new-machine-id") { for (const x of db.du) if (x.member_id === m.id) x.member_id = null; m.pin = null; m.device_enabled = null; m.pin = nextPin(); syncDevice(m); return memberOut(m); }
+  if (tool === "merge") fail(501, "Merging isn't in the demo. In the real app it moves payments and visits and switches the duplicate off.");
+  if (tool !== "back" && reason.length < 3) fail(422, "reason: write a few words");
+  if (tool === "left") { if (!userOf(m).is_active) fail(400, "Already marked as left."); userOf(m).is_active = false; syncDevice(m); }
+  if (tool === "back") { if (userOf(m).is_active) fail(400, "Already active."); userOf(m).is_active = true; syncDevice(m); }
+  if (tool === "end-date") {
+    const want = String(b.paid_till);
+    const active = msOf(m).filter((x) => x.status === "active" && x.end_date).sort((x, y) => x.end_date!.localeCompare(y.end_date!) || x.id - y.id);
+    const last = active.pop() ?? fail(400, "No plan yet. Record a payment, or bring them in from the register.");
+    if (want < last.start_date!) fail(400, `Can't be before this period started (${last.start_date}).`);
+    if (last.source === "import" || last.source === "adjustment" || want < last.end_date!) last.end_date = want;
+    else if (want > last.end_date!) db.ms.push({ ...last, id: nid(), start_date: addDays(last.end_date!, 1), end_date: want, amount: 0, list_price: 0, discount: 0, offer_id: null, discount_note: null, source: "adjustment", created_at: nowStamp() });
+    syncDevice(m);
+  }
+  return memberOut(m);
+}
+
+/* importer: the demo reads CSV and typed rows (the real app also reads Excel) */
+const HEAD: Record<string, string> = { name: "name", "member name": "name", phone: "phone", mobile: "phone", "mobile no": "phone", "mobile number": "phone",
+  machine_user_id: "machine_user_id", "machine id": "machine_user_id", "user id": "machine_user_id", plan: "plan", package: "plan",
+  paid_till: "paid_till", "paid till": "paid_till", "valid till": "paid_till", expiry: "paid_till", joined_on: "joined_on", "joining date": "joined_on" };
+const PLAN_DAYS: Record<string, number> = { monthly: 30, "1 month": 30, quarterly: 90, "3 months": 90, "half yearly": 180, "half-yearly": 180, "6 months": 180, yearly: 365, annual: 365, "12 months": 365 };
+export const SAMPLE_CSV = () => {
+  const d = (n: number) => { const x = addDays(today(), n); return `${x.slice(8, 10)}-${x.slice(5, 7)}-${x.slice(0, 4)}`; };
+  return `Name,Mobile No,Machine ID,Package,Valid Till\nSrinivas K,9849012345,11,Monthly,${d(12)}\nNagaraju,9849054321,12,3 months,${d(40)}\nPadma,9849054321,15,Monthly,${d(-6)}\nRavi Teja,98490 11223,,Yearly,${d(200)}\n`;
+};
+function parseDay(v: string): string | null {
+  const s = v.trim();
+  if (!s) return null;
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2}|\d{4})$/);
+  if (!m || +m[2] > 12 || +m[1] > 31) throw new Error(`'${s}' is not a date (write it like 31-12-2026)`);
+  const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  const out = `${y}-${pad(+m[2])}-${pad(+m[1])}`;
+  if (new Date(out + "T00:00:00Z").getUTCDate() !== +m[1]) throw new Error(`'${s}' is not a date (write it like 31-12-2026)`);
+  return out;
+}
+function importRows(b: Body): Record<string, string>[] {
+  if (Array.isArray(b.rows)) return (b.rows as Record<string, string>[]).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, String(v ?? "")])));
+  if (!b.content_b64) fail(400, "Choose a file or type the members in.");
+  if (/\.xlsx?$/i.test(String(b.filename ?? ""))) fail(400, "The demo reads CSV files only. The real app also reads Excel.");
+  let text = "";
+  try { text = new TextDecoder().decode(Uint8Array.from(atob(String(b.content_b64)), (c) => c.charCodeAt(0))); } catch { fail(400, "Couldn't read the file. Try choosing it again."); }
+  const lines = text.replace(/^\ufeff/, "").split(/\r?\n/).filter((l) => l.trim());
+  const sep = (lines[0] ?? "").includes(";") ? ";" : ",";
+  const head = (lines[0] ?? "").split(sep).map((h) => HEAD[h.replace(/\*/g, "").trim().toLowerCase()] ?? "");
+  if (!head.includes("name") || !head.includes("phone")) fail(400, "Couldn't find the header row. The first row needs columns called name and phone.");
+  return lines.slice(1).map((l) => { const c = l.split(sep), r: Record<string, string> = {}; head.forEach((h, i) => { if (h && !(h in r)) r[h] = (c[i] ?? "").trim(); }); return r; });
+}
+function importCheck(b: Body) {
+  const raw = importRows(b);
+  if (!raw.length) fail(400, "There are no members in this file.");
+  const pins = new Map<string, number>(), phones = new Map<string, number>();
+  for (const r of raw) { if (r.machine_user_id) pins.set(r.machine_user_id, (pins.get(r.machine_user_id) ?? 0) + 1); const ph = cleanPhone(r.phone ?? ""); phones.set(ph, (phones.get(ph) ?? 0) + 1); }
+  const rows = raw.map((r, i) => {
+    const errors: string[] = [], warnings: string[] = [];
+    const name = (r.name ?? "").replace(/\s+/g, " ").trim(), phone = cleanPhone(r.phone ?? "").replace(/^0(?=\d{10}$)/, ""), pin = (r.machine_user_id ?? "").trim();
+    if (name.length < 2) errors.push("Name is missing");
+    if (!phone) errors.push("Phone is missing"); else if (!/^[6-9]\d{9}$/.test(phone)) errors.push(`Phone '${r.phone}' is not a 10-digit mobile number`);
+    const pl = (r.plan ?? "").trim().toLowerCase(), byName = db.plans.find((p) => p.name.toLowerCase() === pl), plan = byName ?? db.plans.find((p) => p.duration_days === PLAN_DAYS[pl]);
+    if (!pl) errors.push("Plan is missing"); else if (!plan) errors.push(`Plan '${r.plan}' doesn't match any plan. Use Monthly, Quarterly, Half-yearly or Yearly`);
+    let till: string | null = null;
+    try { till = parseDay(r.paid_till ?? ""); if (!till) errors.push("Paid till date is missing"); } catch (e) { errors.push(`Paid till: ${(e as Error).message}`); }
+    if (pin && (pins.get(pin) ?? 0) > 1) errors.push(`Machine ID ${pin} is on more than one row`);
+    const existing = db.members.find((m) => userOf(m).phone === phone && userOf(m).name.toLowerCase() === name.toLowerCase());
+    const pinOwner = pin ? db.members.find((m) => m.pin === pin) : undefined;
+    if (pinOwner && pinOwner !== existing) errors.push(`Machine ID ${pin} is already ${userOf(pinOwner).name} (${pinOwner.code})`);
+    if (phone && ((phones.get(phone) ?? 0) > 1 || db.members.some((m) => userOf(m).phone === phone && m !== existing))) warnings.push("Shares this phone with another member (family?)");
+    if (till && till < today()) warnings.push("Plan already ended: will show as expired");
+    const du = pin ? db.du.find((x) => x.pin === pin) : undefined;
+    if (pin && !du) warnings.push(`Machine ID ${pin} is not on the machine`);
+    if (du && name && du.name.split(" ")[0].toLowerCase() !== name.split(" ")[0].toLowerCase()) warnings.push(`On the machine, ID ${pin} is '${du.name}'`);
+    return { row: i + 2, name, phone, machine_user_id: pin || null, machine_name: du?.name ?? null, plan: plan?.name ?? null, plan_id: plan?.id ?? null, paid_till: till,
+      action: existing ? "update" : "add", member_id: existing?.id ?? null, errors, warnings };
+  });
+  const ok = rows.filter((r) => !r.errors.length);
+  return { rows, totals: { rows: rows.length, add: ok.filter((r) => r.action === "add").length, update: ok.filter((r) => r.action === "update").length,
+    errors: rows.length - ok.length, warnings: rows.filter((r) => r.warnings.length).length }, machine_read: db.du.length > 0 };
+}
+function importRoute(b1: string, b: Body): unknown {
+  if (b1 === "template.csv") return "name*,phone*,machine_user_id,plan*,paid_till*,joined_on,sex,father_or_husband_name,dob,height_cm,weight_kg,address,preferred_timing,purpose,last_amount_paid,notes\nRavi Kumar,9876543210,12,Monthly,31-12-2026,01-06-2025,M,Suresh Kumar,15-08-1995,172,70,Almasguda,6-7 am,Weight loss,1000,";
+  const chk = importCheck(b);
+  if (b1 === "check") return chk;
+  if (chk.totals.errors) fail(400, "Fix the rows marked in red first. Nothing was saved.");
+  let added = 0, updated = 0, linked = 0;
+  for (const r of [...chk.rows].sort((x, y) => Number(!x.machine_user_id) - Number(!y.machine_user_id))) {
+    const p = planOf(r.plan_id!);
+    let m: M;
+    if (r.member_id) { m = memberById(r.member_id); if (r.machine_user_id && !m.pin) m.pin = r.machine_user_id; updated++; }
+    else {
+      const nu: U = { id: nid(), name: r.name, phone: r.phone, email: null, pw: "!", role: "member", is_active: true };
+      db.users.push(nu);
+      const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
+      m = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: null, dob: null, address: null, emergency_contact: null,
+        joined_on: addDays(r.paid_till!, -(p.duration_days - 1)), trainer_id: null, notes: null, device_enabled: null, fp: false, pin: r.machine_user_id ?? nextPin(), source: "import" };
+      db.members.push(m); added++;
+    }
+    const imp = msOf(m).find((x) => x.source === "import");
+    const start = addDays(r.paid_till!, -(p.duration_days - 1));
+    if (imp) Object.assign(imp, { plan_id: p.id, start_date: start, end_date: r.paid_till });
+    else if (!msOf(m).some((x) => x.status === "active" && x.end_date! >= r.paid_till!))
+      db.ms.push({ id: nid(), member_id: m.id, plan_id: p.id, start_date: start, end_date: r.paid_till, amount: 0, list_price: 0, discount: 0, offer_id: null, discount_note: null, status: "active", created_at: nowStamp(), source: "import" });
+    const du = db.du.find((x) => x.pin === m.pin && !x.member_id);
+    if (du) { du.member_id = m.id; m.device_enabled = true; m.fp = m.fp || du.fp; linked++; }
+    syncDevice(m);
+  }
+  return { added, updated, linked_to_machine: linked };
 }

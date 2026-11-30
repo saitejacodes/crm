@@ -110,8 +110,8 @@ def _check(db: Session, raw_rows: list[dict]) -> tuple[list[Row], bool]:
                 r.machine_name = du.name
                 if du.name and r.name and du.name.split()[0].lower() != r.name.split()[0].lower():
                     r.warnings.append(f"On the machine, ID {r.machine_user_id} is '{du.name}'")
-        elif not r.machine_user_id:
-            r.warnings.append("No machine ID: a new one will be given")
+        elif not r.machine_user_id and machine_read:
+            r.warnings.append("No machine ID: if they are on the machine, match them on the Machine page later")
     return rows, machine_read
 
 
@@ -160,6 +160,7 @@ def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session =
                                                    **_out(rows, machine_read)}))
     now = now_utc()
     added, updated = [], []
+    pins_given = {r.machine_user_id for r in rows if r.machine_user_id}
     # rows that bring their machine ID go first, so IDs given to the others never clash with them
     for r in sorted(rows, key=lambda r: (not r.machine_user_id, r.row)):
         if r.action == "update":
@@ -189,11 +190,14 @@ def commit(body: ImportIn, user: User = Depends(require("owner")), db: Session =
     db.flush()
     linked = 0
     devices = dev.active_devices(db)
+    from_file = {r.member_id or 0: r.machine_user_id for r in rows}
     for m in added + updated:
         db.refresh(m)
-        for du in db.scalars(select(DeviceUser).where(DeviceUser.pin == m.device_pin, DeviceUser.member_id.is_(None))):
-            dev.link_device_user(db, du, m)
-            linked += 1
+        if m.device_pin and (m in added and m.device_pin in pins_given or from_file.get(m.id) == m.device_pin):
+            # the owner wrote this machine ID down: whoever has it on the machine is this member
+            for du in db.scalars(select(DeviceUser).where(DeviceUser.pin == m.device_pin, DeviceUser.member_id.is_(None))):
+                dev.link_device_user(db, du, m)
+                linked += 1
         dev.sync_member(db, m, devices)
     summary = {"added": len(added), "updated": len(updated), "linked_to_machine": linked}
     audit(db, user, "import", "member", None, None, {**summary, "file": body.filename or "typed in"})

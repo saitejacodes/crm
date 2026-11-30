@@ -25,7 +25,23 @@ export interface Offer {
   state: "running" | "upcoming" | "ended" | "paused"; times_used: number;
 }
 export interface Quote { plan_id: number; plan_name: string; duration_days: number; list_price: number; discount: number; price: number; offer_name: string | null }
-export interface Device { id: number; serial: string; name: string; is_active: boolean; last_seen: string | null; online: boolean; pending_commands: number }
+export interface Device {
+  id: number; serial: string; name: string; is_active: boolean; last_seen: string | null; online: boolean; pending_commands: number;
+  users_on_machine: number; with_fingerprint: number; linked: number; unlinked: number;
+}
+/** What the app may do to the machine: off = only read it, add_only = add paid members, full = also remove. */
+export type SyncMode = "off" | "add_only" | "full";
+export interface MachineUser {
+  id: number; device_id: number; pin: string; name: string | null; privilege: number; has_fingerprint: boolean;
+  template_count: number; last_seen_at: string | null; ignored: boolean; member: { id: number; code: string; name: string } | null;
+}
+export interface RemovalPreview { member_id: number; code: string; name: string; pin: string | null; end_date: string | null; why: string }
+export interface SyncModeInfo { mode: SyncMode; users_read: boolean; would_remove_today: RemovalPreview[]; cannot_remove_no_backup: number }
+export interface ImportRow {
+  row: number; name: string; phone: string; machine_user_id: string | null; machine_name: string | null; plan: string | null;
+  paid_till: string | null; action: "add" | "update"; member_id: number | null; errors: string[]; warnings: string[];
+}
+export interface ImportCheck { rows: ImportRow[]; totals: { rows: number; add: number; update: number; errors: number; warnings: number }; machine_read: boolean }
 export interface Punch { id: number; pin: string; member_id: number | null; member_name: string | null; member_code: string | null; punched_at: string; result: "ok" | "expired" | "unknown" | "disabled" }
 export interface Attendance { id: number; member_id: number; member_name: string; member_code: string; day: string; check_in_at: string; method: string }
 export interface Workout { member_id: number; workout: string; diet: string; trainer_id: number | null; trainer_name: string | null; updated_at: string | null }
@@ -54,6 +70,7 @@ export class ApiError extends Error {
 function errorText(body: unknown): string {
   const d = (body as { detail?: unknown })?.detail;
   if (typeof d === "string") return d;
+  if (d && typeof d === "object" && typeof (d as { message?: unknown }).message === "string") return (d as { message: string }).message;
   if (Array.isArray(d) && d.length) {
     const e = d[0] as { loc?: string[]; msg?: string };
     const field = e.loc?.[e.loc.length - 1];

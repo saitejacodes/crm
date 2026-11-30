@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, fmtDate, inr, todayISO, whatsappLink, type Admission, type Attendance, type Member, type Membership, type Payment, type User, type Workout } from "../api";
 import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
+import MemberPicker from "../components/MemberPicker";
 import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useDocTitle, useToast } from "../ui";
@@ -13,6 +14,8 @@ export default function MemberDetail() {
   const { user } = useAuth();
   const toast = useToast();
   const staff = user?.role === "owner" || user?.role === "staff";
+  const owner = user?.role === "owner";
+  const [tool, setTool] = useState<null | "end" | "left" | "merge-pick" | Member>(null);
   const { data: m, error, reload } = useApi<Member>(`/api/members/${id}`);
   const { data: memberships, reload: reloadMs } = useApi<Membership[]>(`/api/members/${id}/memberships`);
   const { data: payments, reload: reloadPay } = useApi<Payment[]>(staff ? `/api/members/${id}/payments` : null);
@@ -34,6 +37,15 @@ export default function MemberDetail() {
   const monthVisits = visits?.filter((v) => v.day.startsWith(month)).length ?? 0;
   const inToday = visits?.some((v) => v.day === todayISO());
 
+  async function bringBack() {
+    try {
+      await api(`/api/members/${m!.id}/back`, { method: "POST" });
+      toast(`${m!.name} is back.`);
+      reload();
+    } catch (e) { toast((e as Error).message); }
+  }
+  const afterTool = (msg: string) => { setTool(null); toast(msg); reload(); reloadMs(); reloadPay(); reloadVisits(); };
+
   async function checkIn() {
     try {
       await api(`/api/attendance/manual/${m!.id}`, { method: "POST" });
@@ -52,7 +64,7 @@ export default function MemberDetail() {
             <div className="h-display text-[30px] font-bold leading-tight">{m.name}</div>
             <div className="text-sm text-muted">{m.code}, member since {fmtDate(m.joined_on)}</div>
           </div>
-          {m.is_active ? <StatusPill m={m} /> : <span className="text-sm font-semibold text-[#a51f30]">Account disabled</span>}
+          {m.is_active ? <StatusPill m={m} /> : <span className="text-sm font-semibold text-[#a51f30]">Left the gym</span>}
           <div className="flex w-full flex-col gap-2">
             {staff && <Button onClick={() => setRenew(true)}>Renew or add plan</Button>}
             {staff && <Button variant="line" onClick={checkIn} disabled={inToday}>{inToday ? "Checked in today" : "Check in now"}</Button>}
@@ -60,6 +72,14 @@ export default function MemberDetail() {
               href={whatsappLink(m.phone, m.status === "active" ? `Hi ${m.name.split(" ")[0]}, ` : reminderText(m, gym.gym_name))} target="_blank" rel="noopener">Message on WhatsApp</a>}
             {staff && <Button variant="ghost" onClick={() => setEditing(true)}>Edit details</Button>}
           </div>
+          {owner && (
+            <div className="flex w-full flex-wrap justify-center gap-x-4 gap-y-1 border-t border-[#eceeea] pt-3 text-sm">
+              {m.status !== "new" && <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("end")}>Change paid-till date</button>}
+              {m.is_active ? <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("left")}>Member left</button>
+                : <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={bringBack}>Bring back</button>}
+              <button className="min-h-[44px] font-semibold text-muted hover:text-ink" onClick={() => setTool("merge-pick")}>Added twice? Merge</button>
+            </div>
+          )}
         </div>
 
         <div className="flex min-w-0 flex-1 basis-[420px] flex-col gap-5">
@@ -109,6 +129,11 @@ export default function MemberDetail() {
 
       {renew && <RenewModal member={m} onClose={() => setRenew(false)}
         onDone={(msg) => { setRenew(false); toast(msg); reload(); reloadMs(); reloadPay(); }} />}
+      {tool === "end" && <EndDateModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
+      {tool === "left" && <LeftModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
+      {tool === "merge-pick" && <MemberPicker title="Merge with" sub={`The other record of ${m.name}. Its payments and visits move here.`} exclude={m.id}
+        onClose={() => setTool(null)} onPick={(o) => setTool(o)} />}
+      {tool && typeof tool === "object" && <MergeModal m={m} other={tool} onClose={() => setTool(null)} onDone={afterTool} />}
       {editing && <EditMember m={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); toast("Details saved."); }} />}
     </div>
   );
@@ -118,7 +143,7 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
   const { data: trainers } = useApi<User[]>("/api/users?role=trainer");
   const [f, setF] = useState({
     name: m.name, phone: m.phone, emergency_contact: m.emergency_contact ?? "", address: m.address ?? "",
-    trainer_id: m.trainer_id ? String(m.trainer_id) : "", notes: m.notes ?? "", is_active: m.is_active, password: "",
+    trainer_id: m.trainer_id ? String(m.trainer_id) : "", notes: m.notes ?? "", password: "",
   });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -151,12 +176,91 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
         </Field>
         <Field label="Notes for staff"><textarea className="input" rows={2} value={f.notes} onChange={set("notes")} /></Field>
         <Field label="Reset password" hint="Leave empty to keep their current password."><input className="input" value={f.password} onChange={set("password")} /></Field>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={!f.is_active} onChange={(e) => setF({ ...f, is_active: !e.target.checked })} />
-          Disable account (blocks login, check-in and the fingerprint machine)
-        </label>
         <ErrorText>{err}</ErrorText>
         <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" busy={busy}>Save details</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function useSubmit(run: () => Promise<string>, onDone: (msg: string) => void) {
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true); setErr("");
+    try { onDone(await run()); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }
+  }
+  return { err, busy, submit };
+}
+
+type ToolProps = { m: Member; onClose: () => void; onDone: (msg: string) => void };
+
+function EndDateModal({ m, onClose, onDone }: ToolProps) {
+  const [date, setDate] = useState(m.end_date ?? todayISO());
+  const [reason, setReason] = useState("");
+  const { err, busy, submit } = useSubmit(async () => {
+    await api(`/api/members/${m.id}/end-date`, { body: { paid_till: date, reason } });
+    return `Paid till is now ${fmtDate(date)}.`;
+  }, onDone);
+  return (
+    <Modal title="Change paid-till date" sub={`Now ${fmtDate(m.end_date)}. No money is added or taken.`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <Field label="Paid till"><input className="input" type="date" value={date} onChange={(e) => setDate(e.target.value)} required /></Field>
+        <Field label="Why" hint="Kept in the log, for example: register says 20th."><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} minLength={3} maxLength={200} required /></Field>
+        <ErrorText>{err}</ErrorText>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" busy={busy}>Save date</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function LeftModal({ m, onClose, onDone }: ToolProps) {
+  const [reason, setReason] = useState("");
+  const { err, busy, submit } = useSubmit(async () => {
+    await api(`/api/members/${m.id}/left`, { body: { reason } });
+    return `${m.name} is marked as left. Their record is kept.`;
+  }, onDone);
+  return (
+    <Modal title={`${m.name} left?`} sub="They move to the Left list. Payments and visits are kept, and you can bring them back any time." onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <Field label="Why"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. moved to another city" minLength={3} maxLength={200} required /></Field>
+        <ErrorText>{err}</ErrorText>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" variant="red" busy={busy}>Mark as left</Button></div>
+      </form>
+    </Modal>
+  );
+}
+
+function MergeModal({ m, other, onClose, onDone }: ToolProps & { other: Member }) {
+  const nav = useNavigate();
+  const [f, setF] = useState({ name_from: "this", phone_from: "this", machine_id_from: m.device_pin ? "this" : "other", reason: "" });
+  const { err, busy, submit } = useSubmit(async () => {
+    await api(`/api/members/${m.id}/merge`, { body: { other_id: other.id, ...f } });
+    nav(`/members/${m.id}`);
+    return `Merged. ${other.code} is switched off; everything is under ${m.code} now.`;
+  }, onDone);
+  const choice = (k: "name_from" | "phone_from" | "machine_id_from", label: string, a: string | null, b: string | null) => (
+    <fieldset>
+      <legend className="label">{label}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {([["this", a], ["other", b]] as const).map(([v, text]) => (
+          <label key={v} className={`flex min-h-[44px] cursor-pointer items-center gap-2 rounded-md border px-3 text-sm ${f[k] === v ? "border-rubber" : "border-line"}`}>
+            <input type="radio" name={k} checked={f[k] === v} onChange={() => setF({ ...f, [k]: v })} />{text || "none"}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+  return (
+    <Modal title="Merge two records" sub={`Keep ${m.code}. ${other.code} (${other.name}) is switched off, not deleted.`} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5">
+        {choice("name_from", "Name", m.name, other.name)}
+        {choice("phone_from", "Mobile", m.phone, other.phone)}
+        {choice("machine_id_from", "Machine ID", m.device_pin, other.device_pin)}
+        <Field label="Why"><input className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} placeholder="e.g. added twice by mistake" minLength={3} maxLength={200} required /></Field>
+        <ErrorText>{err}</ErrorText>
+        <div className="flex justify-end gap-2"><Button type="button" variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" busy={busy}>Merge</Button></div>
       </form>
     </Modal>
   );

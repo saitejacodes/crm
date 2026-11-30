@@ -1,8 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { api, fmtDate, fmtTime, type Device, type Punch } from "../api";
+import { api, fmtDate, fmtTime, todayISO, type Device, type MachineUser, type Punch, type SyncModeInfo } from "../api";
+import MemberPicker from "../components/MemberPicker";
 import { useApi } from "../hooks";
-import { Button, Empty, ErrorText, Field, PageTitle, Panel, Spinner, useToast } from "../ui";
+import { Button, Empty, ErrorText, Field, PageTitle, Panel, Segmented, Spinner, useToast } from "../ui";
+
+interface Mismatch {
+  punches: number;
+  unknown_on_machine: { pin: string; machine_name: string | null; punches: number; last: string }[];
+  got_in_without_plan: { member_id: number; code: string; name: string; why: string; punches: number; last: string }[];
+}
+const MODE_TEXT = { off: "Only reading the machine", add_only: "Adding paid members, removing nobody", full: "Adding paid members and removing ended plans" };
 
 interface Attention { cannot_block: { id: number; code: string; name: string; pin: string }[]; not_enrolled: { id: number; code: string; name: string; pin: string }[] }
 
@@ -18,6 +26,8 @@ export default function Machine() {
   const { data: devices, error, reload } = useApi<Device[]>("/api/devices");
   const { data: punches, reload: reloadPunches } = useApi<Punch[]>("/api/devices/punches?limit=30");
   const { data: att, reload: reloadAtt } = useApi<Attention>("/api/devices/attention");
+  const { data: sm } = useApi<SyncModeInfo>("/api/devices/sync-mode");
+  const { data: mm } = useApi<Mismatch>(`/api/devices/mismatch?day=${todayISO()}`);
   const [serial, setSerial] = useState("");
   const [name, setName] = useState("Entrance");
   const [err, setErr] = useState("");
@@ -29,7 +39,7 @@ export default function Machine() {
     try {
       await api("/api/devices", { body: { serial: s.trim(), name } });
       setSerial("");
-      toast("Machine added. Paid-up members are being loaded onto it.");
+      toast("Machine added. The app will read who is on it when it next connects.");
       reload();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
@@ -38,6 +48,13 @@ export default function Machine() {
       const r = await api<Record<string, number>>("/api/devices/sync", { method: "POST" });
       toast(`Checked every member. ${r.enabled ?? 0} added, ${r.disabled ?? 0} removed.`);
       reload(); reloadPunches(); reloadAtt();
+    } catch (e) { toast((e as Error).message); }
+  }
+  async function readUsers(d: Device) {
+    try {
+      await api(`/api/devices/${d.id}/read-users`, { method: "POST" });
+      toast("Asked the machine for its users. They show below within a minute or two.");
+      reload();
     } catch (e) { toast((e as Error).message); }
   }
   async function remove(d: Device) {
@@ -55,9 +72,12 @@ export default function Machine() {
   return (
     <div className="space-y-6">
       <PageTitle actions={active.length > 0 && <Button variant="line" onClick={sync}>Check all members now</Button>}>Fingerprint machine</PageTitle>
-      <p className="max-w-[70ch] text-muted">
-        When a payment is confirmed, the member is added to the machine. When their plan ends, they are removed and their thumb stops working. Their fingerprint is saved here, so after renewing they don't need to enrol again. This also runs by itself every hour.
-      </p>
+      {sm && active.length > 0 && (
+        <Link to="/machine/go-live" className={`flex flex-wrap items-center justify-between gap-2 rounded-[10px] px-5 py-3.5 ${sm.mode === "full" ? "border border-line bg-white text-ink" : "bg-plate-yellow-soft text-[#6b5100]"} hover:text-inherit`}>
+          <span><span className="font-semibold">{MODE_TEXT[sm.mode]}.</span>{sm.mode !== "full" && " People whose plan ended can still get in."}</span>
+          <span className="font-semibold underline">Go-live checklist</span>
+        </Link>
+      )}
 
       {!devices ? <Spinner error={error} retry={reload} /> : (<>
         {active.map((d) => (
@@ -67,7 +87,9 @@ export default function Machine() {
               <div className="font-semibold">{d.name} <span className="font-normal text-muted">serial {d.serial}</span></div>
               <div className="text-sm text-muted">{d.online ? "Online" : d.last_seen ? `Offline, last seen ${fmtDate(d.last_seen)} ${fmtTime(d.last_seen)}` : "Waiting for the machine to connect"}
                 {d.pending_commands > 0 && `, ${d.pending_commands} changes waiting to reach it`}</div>
+              {d.users_on_machine > 0 && <div className="text-sm text-muted">{d.users_on_machine} people on it, {d.with_fingerprint} with a fingerprint{d.unlinked > 0 && <>, <strong className="text-[#6b5100]">{d.unlinked} not matched</strong></>}</div>}
             </div>
+            <Button size="sm" variant="line" onClick={() => readUsers(d)}>Read users</Button>
             <Button size="sm" variant="ghost" onClick={() => remove(d)}>Stop syncing</Button>
           </div>
         ))}
@@ -113,6 +135,25 @@ export default function Machine() {
           </Panel>
         </div>
 
+        {active.length > 0 && <MachineUsers onChange={reload} />}
+
+        {mm && (mm.unknown_on_machine.length > 0 || mm.got_in_without_plan.length > 0) && (
+          <Panel title="Today on the machine" aside={`${mm.punches} punches`} pad={false}>
+            {mm.got_in_without_plan.map((x) => (
+              <div key={x.member_id} className="border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+                <Link to={`/members/${x.member_id}`} className="font-semibold text-ink">{x.name}</Link>
+                <div className="text-sm text-[#a51f30]">Got in with {x.why}, last at {fmtTime(x.last)}.</div>
+              </div>
+            ))}
+            {mm.unknown_on_machine.map((x) => (
+              <div key={x.pin} className="border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+                <span className="font-semibold">Machine ID {x.pin}{x.machine_name ? `, ${x.machine_name}` : ""}</span>
+                <div className="text-sm text-muted">Not a member in the app. Punched {x.punches} {x.punches === 1 ? "time" : "times"}, last at {fmtTime(x.last)}.</div>
+              </div>
+            ))}
+          </Panel>
+        )}
+
         <Panel title="Latest punches" pad={false}>
           {!punches?.length ? <Empty>No punches yet. They appear here as members use the machine.</Empty> : punches.map((p) => (
             <div key={p.id} className="flex items-center gap-4 border-b border-[#eceeea] px-5 py-2.5 last:border-b-0">
@@ -124,5 +165,59 @@ export default function Machine() {
         </Panel>
       </>)}
     </div>
+  );
+}
+
+function MachineUsers({ onChange }: { onChange: () => void }) {
+  const toast = useToast();
+  const [show, setShow] = useState<"unlinked" | "linked" | "all">("unlinked");
+  const [q, setQ] = useState("");
+  const { data, error, reload } = useApi<MachineUser[]>(`/api/devices/users?show=${show}&q=${encodeURIComponent(q.trim())}`);
+  const [linking, setLinking] = useState<MachineUser | null>(null);
+  const rows = (data ?? []).filter((u) => show !== "unlinked" || !u.ignored);
+  const ignored = show === "unlinked" ? (data ?? []).filter((u) => u.ignored) : [];
+
+  async function call(u: MachineUser, path: string, body?: unknown, msg?: string) {
+    try {
+      await api(`/api/devices/users/${u.id}/${path}`, { method: "POST", body });
+      if (msg) toast(msg);
+      reload(); onChange();
+    } catch (e) { toast((e as Error).message); }
+  }
+  const line = (u: MachineUser) => (
+    <div key={u.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+      <span className="h-display tabular w-12 text-lg font-semibold">{u.pin}</span>
+      <span className="min-w-[140px] flex-1">
+        <span className="block font-semibold">{u.name || "No name on the machine"}</span>
+        <span className="block text-[13px] text-muted">
+          {u.has_fingerprint ? "Fingerprint saved" : "No fingerprint"}{u.privilege > 0 && ", machine admin"}
+          {u.member && <>, is <Link to={`/members/${u.member.id}`}>{u.member.name}</Link> ({u.member.code})</>}
+        </span>
+      </span>
+      {u.member ? <Button size="sm" variant="ghost" onClick={() => call(u, "unlink", undefined, "Unmatched. The member gets a new machine ID. Nothing changed on the machine.")}>Not them</Button>
+        : u.ignored ? <Button size="sm" variant="ghost" onClick={() => call(u, "ignore", { ignored: false })}>Undo</Button>
+        : <>
+          <Button size="sm" onClick={() => setLinking(u)}>Match to member</Button>
+          <Button size="sm" variant="ghost" onClick={() => call(u, "ignore", { ignored: true }, "Marked as not a member. They stay on the machine.")}>Not a member</Button>
+        </>}
+    </div>
+  );
+  return (
+    <Panel title="People on the machine" pad={false}>
+      <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+        <Segmented label="Show" value={show} onChange={setShow}
+          options={[{ value: "unlinked", label: "Not matched" }, { value: "linked", label: "Matched" }, { value: "all", label: "All" }]} />
+        <input className="input max-w-[220px]" placeholder="ID or name" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search people on the machine" />
+      </div>
+      <p className="px-5 pb-3 text-sm text-muted">The app never deletes anyone it can't match to a member.</p>
+      {!data ? <Spinner error={error} retry={reload} rows={2} />
+        : !rows.length && !ignored.length ? <Empty>{show === "unlinked" ? "Everyone on the machine is matched." : "Nobody here yet. Tap Read users above."}</Empty>
+        : <>{rows.map(line)}
+          {ignored.length > 0 && <details className="border-t border-[#eceeea]"><summary className="cursor-pointer px-5 py-3 text-sm font-semibold text-muted">Marked as not a member ({ignored.length})</summary>{ignored.map(line)}</details>}
+        </>}
+      {linking && <MemberPicker title={`Who is ID ${linking.pin}?`} sub={linking.name ? `On the machine as ${linking.name}` : undefined}
+        onClose={() => setLinking(null)}
+        onPick={(m) => { setLinking(null); call(linking, "link", { member_id: m.id }, `Matched: ID ${linking.pin} is ${m.name}.`); }} />}
+    </Panel>
   );
 }

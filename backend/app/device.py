@@ -22,12 +22,12 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import func, not_, select
+from sqlalchemy import func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .models import Attendance, Device, DeviceCommand, DeviceUser, FingerTemplate, Member, Punch
-from .services import get_gym, member_status, now_utc
+from .services import get_gym, member_status, next_device_pin, now_utc
 
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=5)
@@ -94,7 +94,7 @@ def should_have_access(member: Member) -> bool:
 
 def sync_member(db: Session, member: Member, devices: list[Device] | None = None, mode: str | None = None) -> str:
     """Bring the machine in line with the member's plan. Returns what happened:
-    enabled | disabled | unchanged | needs_fingerprint_backup | kept_add_only | sync_off | no_pin | no_device"""
+    enabled | disabled | unchanged | needs_fingerprint_backup | kept_add_only | sync_off | no_pin | no_device | pin_taken"""
     devices = devices if devices is not None else active_devices(db)
     if not devices:
         return "no_device"
@@ -103,6 +103,12 @@ def sync_member(db: Session, member: Member, devices: list[Device] | None = None
         return "sync_off"  # don't touch device_enabled: going live later must still push these members
     if not member.device_pin:
         return "no_pin"
+    # never write over, or delete, someone else who holds this ID on the machine
+    taken = set(db.scalars(select(DeviceUser.device_id).where(
+        DeviceUser.pin == member.device_pin, or_(DeviceUser.member_id.is_(None), DeviceUser.member_id != member.id))))
+    devices = [d for d in devices if d.id not in taken]
+    if not devices:
+        return "pin_taken"
     want = should_have_access(member)
     if want and member.device_enabled is not True:
         for c in enable_commands(member):
@@ -294,10 +300,11 @@ def handle_users_upload(db: Session, d: Device, text: str, table: str | None = N
         du.raw = json.dumps(raw)
         du.last_seen_at = now_utc()
         db.flush()
-        if du.member_id is None:
+        if du.member_id is None and not du.ignored:
             m = _member_by_pin(db, pin)
-            if m is not None:
-                du.member_id = m.id  # same ID in our records and on the machine: it's them
+            # it's them if the names agree, or if the app itself put them there (no name sent with a fingerprint)
+            if m is not None and (same_person(du.name, m.user.name) or (not du.name and m.device_enabled is True)):
+                du.member_id = m.id
         if du.member_id is not None:
             member = db.get(Member, du.member_id)
             if kind == "USER" or member.device_enabled is None:
@@ -306,6 +313,25 @@ def handle_users_upload(db: Session, d: Device, text: str, table: str | None = N
                 _save_template(db, member, kind, fid, body)
         n += 1
     return n
+
+
+def same_person(machine_name: str | None, name: str) -> bool:
+    """Machines keep short upper-case names ("PRIYA S"); match on the first word."""
+    a, b = (machine_name or "").split(), name.split()
+    return bool(a and b) and a[0].lower() == b[0].lower()
+
+
+def pin_clashes(db: Session) -> list[dict]:
+    """Members whose machine ID is held on the machine by somebody else (or somebody not matched yet)."""
+    rows = db.execute(select(Member, DeviceUser).join(DeviceUser, DeviceUser.pin == Member.device_pin).where(
+        or_(DeviceUser.member_id.is_(None), DeviceUser.member_id != Member.id))).all()
+    seen, out = set(), []
+    for m, du in rows:
+        if m.id not in seen:
+            seen.add(m.id)
+            out.append({"member_id": m.id, "code": m.code, "name": m.user.name, "pin": m.device_pin,
+                        "machine_name": du.name})
+    return out
 
 
 def handle_operlog(db: Session, d: Device, text: str) -> int:
@@ -334,7 +360,8 @@ def link_device_user(db: Session, du: DeviceUser, member: Member) -> None:
     """This person on the machine is this member: the member takes the machine's user ID."""
     other = db.scalar(select(Member).where(Member.device_pin == du.pin, Member.id != member.id))
     if other is not None:
-        raise HTTPException(409, f"Machine ID {du.pin} is already {other.user.name} ({other.code})")
+        raise HTTPException(409, f"Machine ID {du.pin} is {other.user.name} ({other.code}) in the app. "
+                                 f"Give {other.user.name} a new machine ID first.")
     for old in db.scalars(select(DeviceUser).where(DeviceUser.member_id == member.id, DeviceUser.id != du.id)):
         old.member_id = None
     member.device_pin = du.pin
@@ -347,13 +374,17 @@ def link_device_user(db: Session, du: DeviceUser, member: Member) -> None:
             _save_template(db, member, kind, int(fid), body)
 
 
-def unlink_device_user(db: Session, du: DeviceUser) -> None:
-    """Not this member after all. Their fingerprint backups stay."""
-    if du.member_id is not None:
-        m = db.get(Member, du.member_id)
-        if m is not None and m.device_pin == du.pin:
-            m.device_pin, m.device_enabled = None, None
+def unlink_device_user(db: Session, du: DeviceUser) -> Member | None:
+    """Not this member after all. The ID stays with the person on the machine, so the member gets a new
+    free ID. Their fingerprint backups stay. Returns the member if their ID changed."""
+    m = db.get(Member, du.member_id) if du.member_id is not None else None
     du.member_id = None
+    if m is None or m.device_pin != du.pin:
+        return None
+    m.device_pin, m.device_enabled = None, None
+    db.flush()
+    m.device_pin = next_device_pin(db)
+    return m
 
 
 def _requeue_unconfirmed(db: Session, d: Device) -> None:

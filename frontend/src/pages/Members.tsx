@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { fmtDate, type Member } from "../api";
 import { useAuth } from "../auth";
 import AddMemberModal from "../components/AddMemberModal";
@@ -16,6 +16,7 @@ export default function Members() {
   const [f, setF] = useState<F>("all");
   const [adding, setAdding] = useState(false);
   const canEdit = user?.role !== "trainer";
+  const nav = useNavigate();
 
   const counts = useMemo(() => {
     const c: Record<F, number> = { all: 0, active: 0, expiring: 0, expired: 0, new: 0, inactive: 0 };
@@ -29,7 +30,7 @@ export default function Members() {
   const rows = useMemo(() => {
     const ql = q.trim().toLowerCase();
     return (data ?? []).filter((m) => {
-      if (ql && !`${m.name} ${m.phone} ${m.code}`.toLowerCase().includes(ql)) return false;
+      if (ql && !`${m.name} ${m.phone} ${m.code} ${m.device_pin ?? ""}`.toLowerCase().includes(ql)) return false;
       if (f === "inactive") return !m.is_active;
       if (!m.is_active) return false;
       return f === "all" || m.status === f;
@@ -40,12 +41,15 @@ export default function Members() {
     { value: "all", label: `All ${counts.all}` },
     { value: "expiring", label: `Ending soon ${counts.expiring}` }, { value: "expired", label: `Expired ${counts.expired}` },
     { value: "new", label: `No plan ${counts.new}` },
-    ...(counts.inactive ? [{ value: "inactive" as F, label: `Disabled ${counts.inactive}` }] : []),
+    ...(counts.inactive ? [{ value: "inactive" as F, label: `Left ${counts.inactive}` }] : []),
   ];
 
   return (
     <div>
-      <PageTitle actions={canEdit && <Button onClick={() => setAdding(true)}>Add member</Button>}>
+      <PageTitle actions={canEdit && <>
+        {user?.role === "owner" && <Button variant="line" onClick={() => nav("/members/import")}>Bring in existing members</Button>}
+        <Button onClick={() => setAdding(true)}>Add member</Button>
+      </>}>
         {user?.role === "trainer" ? "My members" : "Members"}
       </PageTitle>
       <div className="mb-4 flex flex-wrap items-center gap-3">
@@ -71,12 +75,12 @@ export default function Members() {
               <span className="tabular hidden md:block">{m.phone}</span>
               <span className="hidden md:block">{m.plan ?? <span className="text-muted">No plan</span>}</span>
               <span className="justify-self-end md:justify-self-start">
-                {m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Disabled</span>}
+                {m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Left</span>}
                 {m.is_active && m.end_date && m.status !== "new" && <span className="ml-2 hidden text-[13px] text-muted lg:inline">till {fmtDate(m.end_date)}</span>}
               </span>
             </Link>
           ))}
-          {!rows.length && <Empty>{data.length ? "No members match. Clear the search or tap All." : "No members yet. Add your first member to get started."}</Empty>}
+          {!rows.length && <Empty>{data.length ? "No members match. Clear the search or tap All." : "No members yet. Add a member, or bring in the ones you already have."}</Empty>}
         </div>
       )}
       {adding && <AddMemberModal onClose={() => { setAdding(false); reload(); }} />}

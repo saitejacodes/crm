@@ -147,7 +147,9 @@ def test_link_takes_the_machine_id_and_copies_the_fingerprint(client, owner):
     assert r.status_code == 409
     r = client.post(f"/api/devices/users/{du['id']}/unlink", headers=owner)
     assert r.json()["member"] is None
-    assert client.get(f"/api/members/{m['id']}", headers=owner).json()["has_fingerprint"] is True  # backup kept
+    got = client.get(f"/api/members/{m['id']}", headers=owner).json()
+    assert got["has_fingerprint"] is True  # backup kept
+    assert got["device_pin"] not in (None, "11")  # ID 11 stays with the person on the machine
     r = client.post(f"/api/devices/users/{du['id']}/ignore", headers=owner, json={"ignored": True})
     assert r.json()["ignored"] is True
     assert len(audits("machine_user_link")) == 1 and len(audits("machine_user_unlink")) == 1
@@ -376,3 +378,22 @@ def test_downgrade_refuses_when_members_share_a_phone(tmp_path):
                               f"VALUES ({i}, 'P{i}', '9876543210', '!', 'member', 1, '2026-11-30 04:30:00')"))
     with eng.begin() as conn, pytest.raises(Exception, match="share a phone"):
         command.downgrade(manage.alembic_config(conn), "0002")
+
+
+def test_someone_else_holding_the_machine_id_is_never_overwritten(client, owner):
+    """The machine's own admin sits at ID 1 and the app gave ID 1 to a member: no auto-match, no
+    write to that ID, and the owner can give the member a fresh ID."""
+    m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    assert m["device_pin"] == "1"
+    machine(client, owner, users_text(("1", "ADMIN", 14)))
+    assert client.get("/api/devices/users?show=linked", headers=owner).json() == []
+    ack_all(client, device_cmds(client))
+    assert client.put("/api/devices/sync-mode", headers=owner, json={"mode": "add_only"}).status_code == 200
+    assert "PIN=1" not in device_cmds(client)
+    clash = client.get("/api/devices/go-live", headers=owner).json()["id_clashes"]
+    assert [(c["member_id"], c["machine_name"]) for c in clash] == [(m["id"], "ADMIN")]
+    r = client.post(f"/api/members/{m['id']}/new-machine-id", headers=owner)
+    assert r.json()["device_pin"] == "2"
+    assert "DATA UPDATE USERINFO PIN=2" in device_cmds(client)
+    assert client.get("/api/devices/go-live", headers=owner).json()["id_clashes"] == []
+    assert len(audits("machine_id_change")) == 1

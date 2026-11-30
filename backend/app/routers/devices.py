@@ -253,9 +253,12 @@ def link_user(du_id: int, body: LinkIn, user: User = Depends(require("owner")), 
 @router.post("/users/{du_id}/unlink", response_model=DeviceUserOut)
 def unlink_user(du_id: int, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
     du = require_found(db.get(DeviceUser, du_id), "Machine user")
-    before = {"member_id": du.member_id}
-    dev.unlink_device_user(db, du)
-    audit(db, user, "machine_user_unlink", "device_user", du.id, before, {"member_id": None})
+    before = {"member_id": du.member_id, "pin": du.pin}
+    m = dev.unlink_device_user(db, du)
+    audit(db, user, "machine_user_unlink", "device_user", du.id, before,
+          {"member_id": None, "member_new_pin": m.device_pin if m else None})
+    if m is not None:
+        dev.sync_member(db, m)
     db.commit()
     return _du_out(db, du)
 
@@ -301,6 +304,7 @@ def go_live(_: User = Depends(require("owner")), db: Session = Depends(get_db)):
         "would_add": sum(1 for m in paid if m.device_pin and m.device_pin not in on_machine),
         "would_remove_today": would,
         "cannot_remove_no_backup": no_backup,
+        "id_clashes": dev.pin_clashes(db),
     }
 
 

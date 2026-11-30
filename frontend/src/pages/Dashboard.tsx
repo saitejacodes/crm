@@ -17,6 +17,7 @@ interface Dash {
   attendance_14d: { day: string; count: number }[];
   blocked_punches_today: { member_id: number; name: string; code: string; phone: string; at: string }[];
   running_offers: { id: number; name: string; ends_on: string; code: string | null }[];
+  machine: { sync_mode: "off" | "add_only" | "full"; has_device: boolean };
 }
 
 function greeting() {
@@ -71,6 +72,13 @@ export default function Dashboard() {
       </div>
 
       <FindMember onChange={() => { reload(); reloadPending(); }} />
+
+      {user?.role === "owner" && data.machine.has_device && data.machine.sync_mode !== "full" && (
+        <Link to="/machine/go-live" className="block rounded-[10px] bg-plate-yellow-soft px-5 py-3.5 text-[#6b5100] hover:text-[#6b5100]">
+          <span className="font-semibold">{data.machine.sync_mode === "off" ? "The app is only reading the fingerprint machine." : "The app adds paid members to the machine, but removes nobody."}</span>{" "}
+          People whose plan ended can still get in. <span className="font-semibold underline">Go-live checklist</span>
+        </Link>
+      )}
 
       {data.new_joins.length > 0 && (
         <Panel title="New joins" aside="Filled the form, no plan yet" pad={false}>
