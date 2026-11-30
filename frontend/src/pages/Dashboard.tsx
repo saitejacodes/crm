@@ -34,7 +34,7 @@ export function reminderText(m: Member, gym: string) {
 export default function Dashboard() {
   const { user } = useAuth();
   const toast = useToast();
-  const { data, reload } = useApi<Dash>("/api/dashboard");
+  const { data, error, reload } = useApi<Dash>("/api/dashboard");
   const { data: pending, reload: reloadPending } = useApi<Payment[]>("/api/payments?status=pending&limit=50");
   const [adding, setAdding] = useState(false);
   const [starting, setStarting] = useState<Member | null>(null);
@@ -49,12 +49,12 @@ export default function Dashboard() {
     } catch (e) { toast((e as Error).message); } finally { setBusyId(null); }
   }
 
-  if (!data) return <Spinner />;
+  if (!data) return <Spinner error={error} retry={reload} rows={5} />;
   const due = [...data.expiring, ...data.recently_expired];
   const figures = [
     { v: data.counts.active + data.counts.expiring, l: "Active members" },
     { v: data.checkins_today, l: "In the gym today" },
-    { v: data.counts.expiring, l: "Ending this week" },
+    { v: data.counts.expiring, l: "Ending soon" },
     user?.role === "owner" ? { v: inr(data.revenue_this_month ?? 0), l: "Collected this month" } : { v: data.pending_payments, l: "Payments to confirm" },
   ];
   const revMax = Math.max(1, ...(data.revenue_by_month ?? []).map((r) => r.amount));
@@ -125,8 +125,8 @@ export default function Dashboard() {
           </>}
         </Panel>
 
-        <Panel title="Renewals due" aside="This week and lapsed" pad={false}>
-          {!due.length ? <Empty>Nobody is due this week.</Empty> : due.map((m) => (
+        <Panel title="Renewals due" aside="Ending soon and lapsed" pad={false}>
+          {!due.length ? <Empty>Nobody is due right now.</Empty> : due.map((m) => (
             <div key={m.id} className="flex items-center gap-3 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
               <PlateDot status={m.status} size={14} />
               <Link to={`/members/${m.id}`} className="min-w-0 flex-1 text-ink hover:text-ink">

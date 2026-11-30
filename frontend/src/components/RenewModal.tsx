@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import { api, fmtDate, inr, todayISO, type Member, type Quote } from "../api";
+import { Link } from "react-router-dom";
+import { api, fmtDate, inr, todayISO, type Member, type Payment, type Quote } from "../api";
 import { useAuth } from "../auth";
+import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Segmented } from "../ui";
 
 function addDays(iso: string, n: number) {
@@ -23,6 +25,8 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
   const [reason, setReason] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const { data: history } = useApi<Payment[]>(`/api/members/${member.id}/payments`);
+  const waiting = history?.find((p) => p.status === "pending");
 
   useEffect(() => {
     const qs = `/api/quotes?member_id=${member.id}${applied ? `&code=${encodeURIComponent(applied)}` : ""}`;
@@ -55,6 +59,12 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
     <Modal title={`Renew ${member.name}`} onClose={onClose}
       sub={running ? `Adds on after the current plan ends on ${fmtDate(member.end_date)}, so no days are lost.` : "Starts today."}>
       <div className="space-y-4">
+        {waiting && (
+          <p role="alert" className="rounded-md bg-plate-yellow-soft px-3 py-2.5 text-sm text-[#6b5100]">
+            {member.name.split(" ")[0]} already paid {inr(waiting.amount)} by UPI (UTR {waiting.utr}). Confirm or reject it
+            in <Link to="/payments" className="font-semibold text-[#6b5100] underline">Payments</Link> first, so they don't get two plans.
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-2">
           {quotes?.map((x) => {
             const on = x.plan_id === planId;
@@ -104,7 +114,7 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
         <ErrorText>{err}</ErrorText>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} busy={busy} disabled={!q || (custom && amount === "")} className="min-h-[48px]">Save, {inr(finalPrice)} received</Button>
+          <Button onClick={save} busy={busy} disabled={!q || !!waiting || (custom && amount === "")} className="min-h-[48px]">Save, {inr(finalPrice)} received</Button>
         </div>
       </div>
     </Modal>

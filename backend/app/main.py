@@ -1,11 +1,15 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+import logging
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from .auth import hash_password
-from .config import settings
+from .config import production_problems, settings
 from .db import Base, SessionLocal, engine
 from .models import Plan, User
 from .routers import attendance, auth, dashboard, devices, join, me, members, offers, payments, plans
@@ -16,7 +20,13 @@ DEFAULT_PLANS = [
 ]
 
 
+log = logging.getLogger("gym")
+
+
 def init_db() -> None:
+    problems = production_problems()
+    if problems:
+        raise RuntimeError("Refusing to start: " + "; ".join(problems))
     Base.metadata.create_all(engine)
     with SessionLocal() as db:
         get_gym(db)
@@ -42,6 +52,14 @@ app.add_middleware(
 for r in (auth, plans, join, members, payments, attendance, dashboard, me, offers, devices):
     app.include_router(r.router)
 app.include_router(devices.iclock)
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(_request: Request, exc: IntegrityError):
+    """Two people saved the same thing at the same moment (same phone, UTR, ...)."""
+    log.warning("integrity error: %s", exc.orig)
+    return JSONResponse({"detail": "Someone else just saved this. Refresh the page and check before trying again."},
+                        status_code=409)
 
 
 @app.get("/api/health")

@@ -11,7 +11,7 @@ type F = "all" | "active" | "expiring" | "expired" | "new" | "inactive";
 export default function Members() {
   const { user } = useAuth();
   const toast = useToast();
-  const { data, reload } = useApi<Member[]>("/api/members");
+  const { data, error, reload } = useApi<Member[]>("/api/members");
   const [q, setQ] = useState("");
   const [f, setF] = useState<F>("all");
   const [adding, setAdding] = useState(false);
@@ -56,7 +56,7 @@ export default function Members() {
         <Segmented label="Filter by status" value={f} onChange={setF} options={opts} />
       </div>
 
-      {!data ? <Spinner /> : (
+      {!data ? <Spinner error={error} retry={reload} /> : (
         <div className="overflow-hidden rounded-xl border border-line bg-white">
           <div className="hidden grid-cols-[1.6fr_1fr_1fr_1.2fr] gap-3 border-b border-[#eceeea] px-5 py-3 text-sm text-muted md:grid">
             <span>Member</span><span>Mobile</span><span>Plan</span><span>Status</span>

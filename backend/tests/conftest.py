@@ -16,12 +16,15 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.db import Base, engine  # noqa: E402
 from app.main import app, init_db  # noqa: E402
+from app import ratelimit  # noqa: E402
 
 
 @pytest.fixture()
 def client():
     Base.metadata.drop_all(engine)
     init_db()
+    for lim in ratelimit.ALL:
+        lim.reset()
     with TestClient(app) as c:
         yield c
 

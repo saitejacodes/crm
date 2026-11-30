@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -7,33 +7,43 @@ from ..db import get_db
 from ..models import User
 from ..schemas import LoginIn, PasswordChange, TokenOut, UserCreate, UserOut, UserUpdate
 from ..serializers import user_out
+from ..ratelimit import client_ip, login_failures, login_failures_ip
 from ..services import require_found
 
 router = APIRouter(prefix="/api", tags=["auth & users"])
 
 
 @router.post("/auth/login", response_model=TokenOut)
-def login(body: LoginIn, db: Session = Depends(get_db)):
+def login(body: LoginIn, request: Request, db: Session = Depends(get_db)):
+    ip = f"ip:{client_ip(request)}"
+    login_failures.check(body.phone)
+    login_failures_ip.check(ip)
     user = db.scalar(select(User).where(User.phone == body.phone))
     if not user or not verify_password(body.password, user.password_hash):
+        login_failures.hit(body.phone)
+        login_failures_ip.hit(ip)
         raise HTTPException(401, "Wrong phone number or password")
     if not user.is_active:
         raise HTTPException(403, "Your account is disabled. Please contact the gym.")
-    return TokenOut(token=create_token(user), user=user_out(user))
+    login_failures.clear(body.phone)
+    return TokenOut(token=create_token(user), user=user_out(user, check_password=True))
 
 
 @router.get("/auth/me", response_model=UserOut)
 def me(user: User = Depends(current_user)):
-    return user_out(user)
+    return user_out(user, check_password=True)
 
 
 @router.post("/auth/password")
 def change_password(body: PasswordChange, user: User = Depends(current_user), db: Session = Depends(get_db)):
     if not verify_password(body.old_password, user.password_hash):
         raise HTTPException(400, "Current password is wrong")
+    if user.role == "member" and body.new_password == user.phone:
+        raise HTTPException(400, "Pick a password that isn't your mobile number")
     user.password_hash = hash_password(body.new_password)
     db.commit()
-    return {"ok": True}
+    # every other login ends; this device carries on with a fresh token
+    return {"ok": True, "token": create_token(user)}
 
 
 @router.get("/users", response_model=list[UserOut])
@@ -63,7 +73,7 @@ def update_team_member(user_id: int, body: UserUpdate, owner: User = Depends(req
         raise HTTPException(400, "Edit members from the Members page")
     if u.id == owner.id and body.is_active is False:
         raise HTTPException(400, "You can't disable your own account")
-    data = body.model_dump(exclude_unset=True)
+    data = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None or k == "email"}
     if "password" in data:
         u.password_hash = hash_password(data.pop("password"))
     for k, v in data.items():

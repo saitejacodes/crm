@@ -37,7 +37,13 @@ def _query(status: str | None, start: date | None, end: date | None):
 @router.get("", response_model=list[PaymentOut])
 def list_payments(status: str | None = None, start: date | None = None, end: date | None = None,
                   limit: int = 300, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    return [payment_out(p) for p in db.scalars(_query(status, start, end).limit(min(limit, 2000)))]
+    return [payment_out(p) for p in db.scalars(_query(status, start, end).limit(max(1, min(limit, 2000))))]
+
+
+def _cell(v) -> str:
+    """Excel runs cells starting with = + - @ as formulas; names come from a public form, so defuse them."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
 
 
 @router.post("/{payment_id}/verify", response_model=PaymentOut)
@@ -72,13 +78,15 @@ def reject(payment_id: int, body: RejectIn, staff: User = Depends(require(*STAFF
 def export_csv(status: str | None = "verified", start: date | None = None, end: date | None = None,
                _: User = Depends(require("owner")), db: Session = Depends(get_db)):
     buf = io.StringIO()
+    buf.write("\ufeff")  # tells Excel the file is UTF-8, so Telugu / Hindi names and ₹ show correctly
     w = csv.writer(buf)
     w.writerow(["Receipt", "Date", "Member code", "Member", "Plan", "Plan price", "Discount", "Offer", "Amount paid", "Method", "UTR", "Status"])
     for p in db.scalars(_query(status, start, end)):
         o = payment_out(p)
-        w.writerow([o.receipt_no or "", (o.verified_at or o.created_at or "").__str__()[:16], o.member_code,
-                    o.member_name, o.plan_name or "", o.list_price if o.list_price is not None else o.amount,
-                    o.discount, o.discount_note or "", o.amount, o.method, o.utr or "", o.status])
+        w.writerow([_cell(x) for x in (
+            o.receipt_no, str(o.verified_at or o.created_at or "")[:16], o.member_code, o.member_name, o.plan_name,
+            o.list_price if o.list_price is not None else o.amount, o.discount, o.discount_note, o.amount,
+            o.method, o.utr, o.status)])
     buf.seek(0)
     return StreamingResponse(
         iter([buf.getvalue()]), media_type="text/csv",

@@ -59,12 +59,12 @@ function useMe() {
 function Home() {
   const { logout } = useAuth();
   const nav = useNavigate();
-  const { data: me } = useMe();
+  const { data: me, error: meErr, reload: meReload } = useMe();
   const { data: gym } = useApi<{ gym_name: string; timings: string; phone: string }>("/api/public/gym");
   const { data: ms } = useApi<Membership[]>("/api/me/memberships");
   const { data: pays } = useApi<Payment[]>("/api/me/payments");
   const { data: w } = useApi<Workout>("/api/me/workout");
-  if (!me) return <Spinner />;
+  if (!me) return <Spinner error={meErr} retry={meReload} />;
   const pending = pays?.find((p) => p.status === "pending");
   const rejected = pays?.[0]?.status === "rejected" ? pays[0] : null;
   const cur = ms?.find((x) => x.status === "active" && x.start_date && x.end_date && x.start_date <= todayISO() && x.end_date >= todayISO()) ?? ms?.find((x) => x.status === "active");
@@ -282,8 +282,8 @@ function CheckIn() {
 }
 
 function MyPlan() {
-  const { data: w } = useApi<Workout>("/api/me/workout");
-  if (!w) return <Spinner />;
+  const { data: w, error, reload } = useApi<Workout>("/api/me/workout");
+  if (!w) return <Spinner error={error} retry={reload} />;
   const days = w.workout.split("\n").filter((l) => l.trim());
   const todayShort = new Date().toLocaleDateString("en-IN", { weekday: "short" }).toLowerCase();
   return (

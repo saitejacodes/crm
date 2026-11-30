@@ -15,9 +15,9 @@ const RESULT: Record<Punch["result"], { label: string; color: string }> = {
 
 export default function Machine() {
   const toast = useToast();
-  const { data: devices, reload } = useApi<Device[]>("/api/devices");
-  const { data: punches } = useApi<Punch[]>("/api/devices/punches?limit=30");
-  const { data: att } = useApi<Attention>("/api/devices/attention");
+  const { data: devices, error, reload } = useApi<Device[]>("/api/devices");
+  const { data: punches, reload: reloadPunches } = useApi<Punch[]>("/api/devices/punches?limit=30");
+  const { data: att, reload: reloadAtt } = useApi<Attention>("/api/devices/attention");
   const [serial, setSerial] = useState("");
   const [name, setName] = useState("Entrance");
   const [err, setErr] = useState("");
@@ -37,13 +37,16 @@ export default function Machine() {
     try {
       const r = await api<Record<string, number>>("/api/devices/sync", { method: "POST" });
       toast(`Checked every member. ${r.enabled ?? 0} added, ${r.disabled ?? 0} removed.`);
-      reload();
+      reload(); reloadPunches(); reloadAtt();
     } catch (e) { toast((e as Error).message); }
   }
   async function remove(d: Device) {
     if (!window.confirm(`Stop syncing ${d.name}? Members already on it stay on it.`)) return;
-    await api(`/api/devices/${d.id}`, { method: "DELETE" });
-    reload();
+    try {
+      await api(`/api/devices/${d.id}`, { method: "DELETE" });
+      toast(`${d.name} is no longer synced.`);
+      reload();
+    } catch (e) { toast((e as Error).message); }
   }
 
   const active = devices?.filter((d) => d.is_active) ?? [];
@@ -56,7 +59,7 @@ export default function Machine() {
         When a payment is confirmed, the member is added to the machine. When their plan ends, they are removed and their thumb stops working. Their fingerprint is saved here, so after renewing they don't need to enrol again. This also runs by itself every hour.
       </p>
 
-      {!devices ? <Spinner /> : (<>
+      {!devices ? <Spinner error={error} retry={reload} /> : (<>
         {active.map((d) => (
           <div key={d.id} className="flex flex-wrap items-center gap-4 rounded-[10px] border border-line bg-white px-5 py-4">
             <span aria-hidden className="h-3.5 w-3.5 rounded-full" style={{ background: d.online ? "#1b8a4f" : "#c8283b" }} />

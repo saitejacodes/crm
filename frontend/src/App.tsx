@@ -1,29 +1,33 @@
+import { lazy, Suspense } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./auth";
 import Layout from "./Layout";
-import Attendance from "./pages/Attendance";
-import ChangePassword from "./pages/ChangePassword";
-import Dashboard from "./pages/Dashboard";
-import Join from "./pages/Join";
-import Kiosk from "./pages/Kiosk";
 import Login from "./pages/Login";
-import Machine from "./pages/Machine";
-import MemberDetail from "./pages/MemberDetail";
-import Members from "./pages/Members";
-import Offers from "./pages/Offers";
-import Payments from "./pages/Payments";
-import Plans from "./pages/Plans";
-import Settings from "./pages/Settings";
-import Team from "./pages/Team";
-import Workouts from "./pages/Workouts";
-import MemberApp from "./member/MemberApp";
+import { Spinner } from "./ui";
+
+/* each screen downloads only when it is opened */
+const Attendance = lazy(() => import("./pages/Attendance"));
+const ChangePassword = lazy(() => import("./pages/ChangePassword"));
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Join = lazy(() => import("./pages/Join"));
+const Kiosk = lazy(() => import("./pages/Kiosk"));
+const Machine = lazy(() => import("./pages/Machine"));
+const MemberDetail = lazy(() => import("./pages/MemberDetail"));
+const Members = lazy(() => import("./pages/Members"));
+const Offers = lazy(() => import("./pages/Offers"));
+const Payments = lazy(() => import("./pages/Payments"));
+const Plans = lazy(() => import("./pages/Plans"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Team = lazy(() => import("./pages/Team"));
+const Workouts = lazy(() => import("./pages/Workouts"));
+const MemberApp = lazy(() => import("./member/MemberApp"));
 
 export default function App() {
   const { user, loading } = useAuth();
   const loc = useLocation();
   // the admission form opens from a QR on the new member's own phone: no login needed
-  if (loc.pathname === "/join") return <Join />;
-  if (loading) return <p className="p-8 text-muted" role="status">Loading…</p>;
+  if (loc.pathname === "/join") return <Suspense fallback={<Spinner />}><Join /></Suspense>;
+  if (loading) return <Spinner />;
   if (!user) {
     return (
       <Routes>
@@ -34,15 +38,18 @@ export default function App() {
   }
   if (user.role === "member") {
     return (
-      <Routes>
-        <Route path="/login" element={<Navigate to="/" replace />} />
-        <Route path="/*" element={<MemberApp />} />
-      </Routes>
+      <Suspense fallback={<Spinner />}>
+        <Routes>
+          <Route path="/login" element={<Navigate to="/" replace />} />
+          <Route path="/*" element={<MemberApp />} />
+        </Routes>
+      </Suspense>
     );
   }
   const home = user.role === "trainer" ? "/members" : "/";
   const owner = user.role === "owner";
   return (
+    <Suspense fallback={<Spinner />}>
     <Routes>
       <Route path="/login" element={<Navigate to={home} replace />} />
       <Route path="/kiosk" element={user.role === "trainer" ? <Navigate to={home} /> : <Kiosk />} />
@@ -64,5 +71,6 @@ export default function App() {
         <Route path="*" element={<Navigate to={home} replace />} />
       </Route>
     </Routes>
+    </Suspense>
   );
 }

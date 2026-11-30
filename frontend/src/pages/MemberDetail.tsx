@@ -5,7 +5,7 @@ import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
 import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
-import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useToast } from "../ui";
+import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useDocTitle, useToast } from "../ui";
 import { reminderText } from "./Dashboard";
 
 export default function MemberDetail() {
@@ -13,7 +13,7 @@ export default function MemberDetail() {
   const { user } = useAuth();
   const toast = useToast();
   const staff = user?.role === "owner" || user?.role === "staff";
-  const { data: m, reload } = useApi<Member>(`/api/members/${id}`);
+  const { data: m, error, reload } = useApi<Member>(`/api/members/${id}`);
   const { data: memberships, reload: reloadMs } = useApi<Membership[]>(`/api/members/${id}/memberships`);
   const { data: payments, reload: reloadPay } = useApi<Payment[]>(staff ? `/api/members/${id}/payments` : null);
   const { data: visits, reload: reloadVisits } = useApi<Attendance[]>(`/api/members/${id}/attendance`);
@@ -23,7 +23,8 @@ export default function MemberDetail() {
   const [renew, setRenew] = useState(false);
   const [editing, setEditing] = useState(false);
 
-  if (!m) return <Spinner />;
+  useDocTitle(m?.name);
+  if (!m) return <Spinner error={error} retry={reload} />;
   const current = memberships?.find((x) => x.status === "active" && x.end_date === m.end_date) ?? memberships?.find((x) => x.status === "active");
   const totalDays = current?.start_date && current.end_date
     ? Math.round((new Date(current.end_date).getTime() - new Date(current.start_date).getTime()) / 86400000) + 1 : 30;

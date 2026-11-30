@@ -22,3 +22,17 @@ class Settings:
 
 
 settings = Settings()
+
+WEAK = ("change-me", "dev-secret", "admin123", "password", "123456")
+
+
+def production_problems(s: Settings = settings) -> list[str]:
+    """Reasons the app must not start against a real (non-SQLite) database."""
+    if s.database_url.startswith("sqlite"):
+        return []
+    out = []
+    if len(s.jwt_secret) < 32 or any(w in s.jwt_secret.lower() for w in WEAK):
+        out.append("JWT_SECRET must be at least 32 random characters (try: openssl rand -hex 32)")
+    if len(s.owner_password) < 8 or any(w in s.owner_password.lower() for w in WEAK):
+        out.append("OWNER_PASSWORD must be at least 8 characters and not an example value")
+    return out

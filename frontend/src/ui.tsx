@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { Component, createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import type { Member, MemberStatus } from "./api";
 
 /* ---------- buttons ---------- */
@@ -12,17 +12,28 @@ const VARIANTS: Record<Variant, string> = {
 };
 export function Button({ variant = "blue", size = "md", busy, className = "", children, ...rest }:
   ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "lg"; busy?: boolean }) {
-  const sz = size === "sm" ? "min-h-[34px] px-3 text-sm" : size === "lg" ? "min-h-[50px] px-5 text-base w-full" : "min-h-[40px] px-4 text-[15px]";
+  const sz = size === "sm" ? "min-h-[34px] px-3 text-sm pointer-coarse:min-h-[42px]"
+    : size === "lg" ? "min-h-[50px] px-5 text-base w-full" : "min-h-[40px] px-4 text-[15px] pointer-coarse:min-h-[46px]";
   return (
-    <button {...rest} disabled={rest.disabled || busy}
-      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md font-semibold transition-colors disabled:opacity-60 ${sz} ${VARIANTS[variant]} ${className}`}>
-      {busy ? "Working…" : children}
+    <button {...rest} disabled={rest.disabled || busy} aria-busy={busy || undefined}
+      className={`inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-md font-semibold transition-[background-color,border-color,color,transform] duration-150 active:scale-[.97] disabled:cursor-not-allowed disabled:opacity-60 disabled:active:scale-100 ${sz} ${VARIANTS[variant]} ${className}`}>
+      {busy && <span aria-hidden className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-current border-r-transparent" />}
+      {children}
     </button>
   );
 }
 
 /* ---------- headings / surfaces ---------- */
+export function useDocTitle(title: string | null | undefined) {
+  useEffect(() => {
+    if (!title) return;
+    const prev = document.title;
+    document.title = `${title} · SV Fitness Gym`;
+    return () => { document.title = prev; };
+  }, [title]);
+}
 export function PageTitle({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
+  useDocTitle(typeof children === "string" ? children : null);
   return (
     <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
       <h1 className="h-display text-[40px] font-bold leading-[1.05] sm:text-[44px]">{children}</h1>
@@ -115,7 +126,7 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
     <div role="group" aria-label={label} className="flex max-w-full gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap">
       {options.map((o) => (
         <button type="button" key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
-          className={`min-h-[34px] flex-none whitespace-nowrap rounded-md border px-3 text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
+          className={`min-h-[34px] flex-none whitespace-nowrap rounded-md border px-3 transition-colors pointer-coarse:min-h-[42px] text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
           {o.label}
         </button>
       ))}
@@ -127,18 +138,32 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
 export function Modal({ title, sub, onClose, children, wide }:
   { title: string; sub?: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>("input,select,textarea,button")?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const box = ref.current!;
+    box.querySelector<HTMLElement>("input,select,textarea,button")?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close.current();
+      if (e.key !== "Tab") return;
+      const f = [...box.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex='-1'])")];
+      if (!f.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
     document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("keydown", onKey); prev?.focus(); };
-  }, [onClose]);
+    return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = overflow; prev?.focus(); };
+  }, []);
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-[rgba(28,33,36,.55)] p-0 sm:items-center sm:p-4"
+    <div className="anim-fade fixed inset-0 z-40 flex items-end justify-center bg-[rgba(12,31,43,.55)] p-0 sm:items-center sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} role="dialog" aria-modal="true" aria-label={title}
-        className={`max-h-[92vh] w-full overflow-y-auto rounded-t-2xl bg-white p-6 sm:rounded-xl ${wide ? "sm:max-w-2xl" : "sm:max-w-[500px]"}`}>
+        className={`anim-sheet max-h-[92dvh] w-full overflow-y-auto overscroll-contain rounded-t-2xl bg-white p-6 pb-[calc(env(safe-area-inset-bottom)+24px)] shadow-[0_-8px_40px_rgba(12,31,43,.18)] sm:rounded-xl sm:pb-6 ${wide ? "sm:max-w-2xl" : "sm:max-w-[500px]"}`}>
+        <div aria-hidden className="mx-auto -mt-2 mb-3 h-1 w-10 rounded-full bg-line sm:hidden" />
         <div className="mb-4">
           <h2 className="h-display text-[28px] font-bold leading-tight">{title}</h2>
           {sub && <div className="text-sm text-muted">{sub}</div>}
@@ -163,7 +188,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={show}>
       {children}
       <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-24 z-50 flex justify-center px-4 sm:bottom-7">
-        {msg && <div role="status" className="rounded-lg bg-rubber px-[18px] py-3 text-[15px] text-chalk shadow-[0_6px_24px_rgba(28,33,36,.25)]">{msg}</div>}
+        {msg && <div key={msg} role="status" className="anim-toast max-w-[520px] rounded-lg bg-rubber px-[18px] py-3 text-[15px] text-chalk shadow-[0_6px_24px_rgba(28,33,36,.25)]">{msg}</div>}
       </div>
     </ToastCtx.Provider>
   );
@@ -175,6 +200,41 @@ export function PlateMark({ size = 40 }: { size?: number }) {
   return <img src={`${import.meta.env.BASE_URL}logo.png`} alt="" width={size} height={size} className="flex-none rounded-lg" style={{ width: size, height: size }} />;
 }
 
-export function Spinner() {
-  return <p className="px-5 py-7 text-muted" role="status">Loading…</p>;
+/** Loading placeholder shaped like content. Pass `error` + `retry` so a failed load never spins forever. */
+export function Spinner({ error, retry, rows = 3 }: { error?: string | null; retry?: () => void; rows?: number }) {
+  if (error) {
+    return (
+      <div role="alert" className="flex flex-col items-start gap-3 px-5 py-7">
+        <p><span className="font-semibold">Couldn't load this.</span> <span className="text-muted">{error}</span></p>
+        {retry && <Button variant="line" size="sm" onClick={retry}>Try again</Button>}
+      </div>
+    );
+  }
+  return (
+    <div role="status" aria-label="Loading" className="space-y-3 px-5 py-6">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="flex items-center gap-3">
+          <span className="skeleton h-9 w-9 flex-none rounded-full" />
+          <span className="flex-1 space-y-2"><span className="skeleton block h-3.5" style={{ width: `${70 - i * 12}%` }} /><span className="skeleton block h-3 w-1/3" /></span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/* ---------- crash guard: a broken screen shows a way out, never a blank page ---------- */
+export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(e: unknown) { console.error(e); }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="mx-auto flex min-h-[60vh] max-w-[420px] flex-col items-center justify-center gap-3 px-6 text-center">
+        <h1 className="h-display text-[30px] font-bold">Something went wrong</h1>
+        <p className="text-muted">Your data is safe. Reload the page to carry on.</p>
+        <Button onClick={() => window.location.reload()}>Reload</Button>
+      </div>
+    );
+  }
 }

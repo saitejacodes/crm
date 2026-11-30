@@ -31,16 +31,32 @@
 }
 
 html { -webkit-tap-highlight-color: transparent; }
-body { @apply bg-chalk text-ink antialiased; font-size: 15px; line-height: 1.5; }
+body { @apply bg-chalk text-ink antialiased; font-size: 15px; line-height: 1.5; text-rendering: optimizeLegibility; }
 :focus-visible { outline: 2px solid var(--color-plate-blue); outline-offset: 2px; }
 
 .input {
-  @apply w-full rounded-md border border-line bg-white px-3 py-2 text-[15px] outline-none transition-colors
+  @apply w-full rounded-md border border-line bg-white px-3 py-2 text-base outline-none transition-colors
     focus:border-plate-blue focus:ring-2 focus:ring-plate-blue-soft disabled:bg-chalk;
 }
 .label { @apply mb-1 block text-sm font-medium text-muted; }
 .h-display { font-family: var(--font-display); letter-spacing: -0.01em; }
 .tabular { font-variant-numeric: tabular-nums; }
+
+/* motion: short, purposeful */
+@keyframes fade-in { from { opacity: 0 } }
+@keyframes sheet-up { from { opacity: 0; transform: translateY(24px) } }
+@keyframes pop-in { from { opacity: 0; transform: translateY(8px) scale(.98) } }
+@keyframes shimmer { to { background-position: -200% 0 } }
+.anim-fade { animation: fade-in .16s ease-out; }
+.anim-sheet { animation: sheet-up .22s cubic-bezier(.2,.8,.2,1); }
+.anim-toast { animation: pop-in .2s cubic-bezier(.2,.8,.2,1); }
+.skeleton {
+  border-radius: 6px;
+  background: linear-gradient(90deg, #eceeea 25%, #f6f7f5 50%, #eceeea 75%) 0 0 / 200% 100%;
+  animation: shimmer 1.3s linear infinite;
+}
+::selection { background: var(--color-plate-blue-soft); }
+input, textarea, select { font-size: max(16px, 1em); } /* stops iPhone zooming into fields */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }

@@ -7,14 +7,14 @@ const STRIPES = ["#1b8a4f", "#22679a", "#e0a800", "#c8283b"];
 
 export default function Plans() {
   const toast = useToast();
-  const { data, reload } = useApi<Plan[]>("/api/plans?include_inactive=true");
+  const { data, error, reload } = useApi<Plan[]>("/api/plans?include_inactive=true");
   const [edit, setEdit] = useState<Partial<Plan> | null>(null);
 
   return (
     <div>
       <PageTitle actions={<Button onClick={() => setEdit({ name: "", duration_days: 30, price: 0, is_active: true })}>Add plan</Button>}>Plans and prices</PageTitle>
       <p className="mb-5 max-w-[60ch] text-muted">Members pick from these when they renew. A new price only applies to new payments. For short-term discounts, use Offers instead of changing the price.</p>
-      {!data ? <Spinner /> : (
+      {!data ? <Spinner error={error} retry={reload} /> : (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {data.map((p, i) => (
             <div key={p.id} className={`flex flex-col gap-2 rounded-[10px] border border-line bg-white p-5 ${p.is_active ? "" : "opacity-60"}`}>

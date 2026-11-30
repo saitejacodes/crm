@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -24,10 +26,16 @@ def verify_password(pw: str, hashed: str) -> bool:
         return False
 
 
+def password_stamp(user: User) -> str:
+    """Changes whenever the password changes, so older logins stop working."""
+    return hashlib.sha256(user.password_hash.encode()).hexdigest()[:16]
+
+
 def create_token(user: User) -> str:
     payload = {
         "sub": str(user.id),
         "role": user.role,
+        "pv": password_stamp(user),
         "exp": datetime.now(timezone.utc) + timedelta(hours=settings.jwt_hours),
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
@@ -39,13 +47,18 @@ def current_user(
 ) -> User:
     if creds is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not logged in")
+    expired = HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired, please log in again")
     try:
-        payload = jwt.decode(creds.credentials, settings.jwt_secret, algorithms=["HS256"])
-    except jwt.PyJWTError:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired, please log in again")
-    user = db.get(User, int(payload["sub"]))
+        payload = jwt.decode(creds.credentials, settings.jwt_secret, algorithms=["HS256"],
+                             options={"require": ["exp", "sub", "pv"]})
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, ValueError):
+        raise expired
+    user = db.get(User, user_id)
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Account disabled")
+    if not hmac.compare_digest(str(payload["pv"]), password_stamp(user)):
+        raise expired  # password was changed or reset since this login
     return user
 
 

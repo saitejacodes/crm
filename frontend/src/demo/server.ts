@@ -20,7 +20,7 @@ interface DB {
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
-const KEY = "sv_gym_demo_db_v2";
+const KEY = "sv_gym_demo_db_v3";
 const pad = (n: number) => String(n).padStart(2, "0");
 const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const today = () => iso(new Date());
@@ -64,7 +64,8 @@ function seed(): DB {
       const p = plan(pn), start = addDays(t, shift);
       const ms: MS = { id: id(), member_id: m.id, plan_id: p.id, start_date: start, end_date: addDays(start, p.duration_days - 1), amount: p.price, list_price: p.price, discount: 0, offer_id: null, discount_note: null, status: "active", created_at: stamp(start, 8, 30) };
       db.ms.push(ms);
-      db.pays.push({ id: id(), member_id: m.id, membership_id: ms.id, amount: p.price, method: r % 2 ? "upi" : "cash", utr: r % 2 ? `43${String(1000000000 + r * 7919)}` : null, status: "verified", note: null, receipt_no: `R${start.slice(2, 4)}${start.slice(5, 7)}-${String(++r).padStart(5, "0")}`, created_at: stamp(start, 8, 30), verified_at: stamp(start, 8, 31) });
+      const payId = id(); r++;
+      db.pays.push({ id: payId, member_id: m.id, membership_id: ms.id, amount: p.price, method: r % 2 ? "upi" : "cash", utr: r % 2 ? `43${String(1000000000 + r * 7919)}` : null, status: "verified", note: null, receipt_no: `R${start.slice(2, 4)}${start.slice(5, 7)}-${String(payId).padStart(5, "0")}`, created_at: stamp(start, 8, 30), verified_at: stamp(start, 8, 31) });
     }
   }
   const mem = (name: string) => db.members.find((m) => db.users.find((u) => u.id === m.user_id)!.name === name)!;
@@ -206,8 +207,7 @@ function activate(ms: MS) {
 }
 function verify(p: PAY) {
   p.status = "verified"; p.verified_at = nowStamp();
-  const n = db.pays.filter((x) => x.receipt_no).length + 1;
-  p.receipt_no = `R${today().slice(2, 4)}${today().slice(5, 7)}-${String(n).padStart(5, "0")}`;
+  p.receipt_no = `R${today().slice(2, 4)}${today().slice(5, 7)}-${String(p.id).padStart(5, "0")}`;  // from the payment id, like the server
   const ms = db.ms.find((x) => x.id === p.membership_id);
   if (ms) activate(ms);
   syncDevice(memberById(p.member_id));
@@ -226,7 +226,10 @@ function newMembership(m: M, p: P, q: Q, statusVal: string): MS {
 }
 function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | null; code?: string | null; amount?: number; discount_reason?: string | null }, by: U) {
   const p = db.plans.find((x) => x.id === Number(b.plan_id)) ?? fail(404, "Plan not found");
-  if (b.utr && db.pays.some((x) => x.utr === b.utr)) fail(409, "This UTR was already used for another payment");
+  if (db.pays.some((x) => x.member_id === m.id && x.status === "pending"))
+    fail(409, `${userOf(m).name} has a UPI payment waiting. Confirm or reject it under Payments first.`);
+  const utr = b.method === "upi" && b.utr ? String(b.utr).replace(/\s/g, "").toUpperCase() : null;
+  if (utr && db.pays.some((x) => x.utr === utr)) fail(409, "This UTR was already used for another payment");
   let q: Q = quote(db, p, m, b.code ?? null);
   if (b.amount !== undefined && b.amount !== null && b.amount !== p.price) {
     if (by.role !== "owner") fail(403, "Only the owner can give a custom discount. Use an offer instead.");
@@ -234,7 +237,7 @@ function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | 
     q = { price: b.amount, discount: p.price - b.amount, offer_id: null, offer_name: b.discount_reason || "Owner discount" };
   }
   const ms = newMembership(m, p, q, "pending");
-  const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr: b.utr || null, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null };
+  const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null };
   db.pays.push(pay);
   verify(pay);
   return pay;
@@ -302,7 +305,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   const u = me(token);
   if (a === "join" && b1 === "link") { need(u, ...STAFF); return { token: `${Date.now() + JOIN_MS}.demo`, expires_in: JOIN_MS / 1000 }; }
   if (a === "auth" && b1 === "me") return userOut(u);
-  if (a === "auth" && b1 === "password") { if (b.old_password !== u.pw) fail(400, "Current password is wrong"); u.pw = String(b.new_password); return { ok: true }; }
+  if (a === "auth" && b1 === "password") { if (b.old_password !== u.pw) fail(400, "Current password is wrong"); u.pw = String(b.new_password); return { ok: true, token }; }
 
   if (a === "users") {
     need(u, ...STAFF);

@@ -9,7 +9,7 @@ const ROLE: Record<string, string> = { owner: "Owner", staff: "Desk staff", trai
 export default function Team() {
   const { user: me } = useAuth();
   const toast = useToast();
-  const { data, reload } = useApi<User[]>("/api/users");
+  const { data, error, reload } = useApi<User[]>("/api/users");
   const [f, setF] = useState({ name: "", phone: "", password: "", role: "trainer" });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,7 @@ export default function Team() {
     <div className="max-w-[900px] space-y-6">
       <PageTitle>Staff and trainers</PageTitle>
       <Panel pad={false}>
-        {!data ? <Spinner /> : data.map((u) => (
+        {!data ? <Spinner error={error} retry={reload} /> : data.map((u) => (
           <div key={u.id} className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#eceeea] px-5 py-3.5 last:border-b-0 ${u.is_active ? "" : "opacity-60"}`}>
             <div className="min-w-[200px] flex-1"><div className="font-semibold">{u.name}</div><div className="tabular text-[13px] text-muted">{u.phone}</div></div>
             <span className="w-[110px] text-sm">{ROLE[u.role]}</span>

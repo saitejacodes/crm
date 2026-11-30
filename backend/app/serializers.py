@@ -1,12 +1,14 @@
 from .models import Attendance, Member, Membership, Payment, User
 from .schemas import AdmissionOut, AttendanceOut, MemberOut, MembershipOut, PaymentOut, UserOut
-from .services import member_status
+from .services import is_default_password, member_status
 
 
-def user_out(u: User) -> UserOut:
+def user_out(u: User, check_password: bool = False) -> UserOut:
+    """check_password: also report whether a member still uses the starting password (costs one bcrypt)."""
     return UserOut(
         id=u.id, name=u.name, phone=u.phone, email=u.email, role=u.role,
         is_active=u.is_active, member_id=u.member.id if u.member else None,
+        must_change_password=check_password and is_default_password(u),
     )
 
 
@@ -56,3 +58,4 @@ def attendance_out(a: Attendance) -> AttendanceOut:
         id=a.id, member_id=a.member_id, member_name=a.member.user.name, member_code=a.member.code,
         day=a.day, check_in_at=a.check_in_at, method=a.method,
     )
+

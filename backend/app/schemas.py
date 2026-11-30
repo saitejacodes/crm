@@ -1,21 +1,59 @@
+import re
 from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 PHONE = r"^[6-9]\d{9}$"
+PASSWORD_MAX = 72  # bcrypt only reads 72 bytes and refuses longer input
 
 
 def _clean_phone(v: str) -> str:
-    v = "".join(ch for ch in v if ch.isdigit())
+    v = "".join(ch for ch in str(v) if ch.isdigit())
     if len(v) == 12 and v.startswith("91"):
         v = v[2:]
     return v
 
 
+def _phone(v):
+    """Accepts 98765 43210, +91 98765 43210 etc.; stores 10 digits."""
+    if v is None:
+        return v
+    v = _clean_phone(v)
+    if not re.fullmatch(PHONE, v):
+        raise ValueError("enter a 10-digit mobile number")
+    return v
+
+
+def _text(v):
+    """Trim and collapse spaces; empty becomes None."""
+    if v is None:
+        return None
+    v = " ".join(str(v).split())
+    return v or None
+
+
+def _name(v):
+    v = " ".join(str(v).split())
+    if len(v) < 2:
+        raise ValueError("enter the full name")
+    return v
+
+
+def _utr(v):
+    if v is None:
+        return None
+    v = str(v).strip().replace(" ", "").upper()
+    if not v:
+        return None
+    if not v.isalnum() or not 6 <= len(v) <= 40:
+        raise ValueError("UTR should be 6 to 40 letters or numbers")
+    return v
+
+
 class LoginIn(BaseModel):
-    phone: str
-    password: str
+    phone: str = Field(max_length=20)
+    password: str = Field(max_length=200)
 
     _p = field_validator("phone")(_clean_phone)
 
@@ -33,36 +71,49 @@ class UserOut(BaseModel):
     role: str
     is_active: bool
     member_id: int | None = None
+    must_change_password: bool = False
 
 
 class UserCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=120)
-    phone: str = Field(pattern=PHONE)
-    email: str | None = None
-    password: str = Field(min_length=6)
+    name: str = Field(max_length=120)
+    phone: str
+    email: str | None = Field(default=None, max_length=200)
+    password: str = Field(min_length=6, max_length=PASSWORD_MAX)
     role: Literal["staff", "trainer"]
 
-    _p = field_validator("phone", mode="before")(_clean_phone)
+    _p = field_validator("phone", mode="before")(_phone)
+    _n = field_validator("name")(_name)
+    _e = field_validator("email")(_text)
 
 
 class UserUpdate(BaseModel):
-    name: str | None = None
-    email: str | None = None
+    name: str | None = Field(default=None, max_length=120)
+    email: str | None = Field(default=None, max_length=200)
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=6, max_length=PASSWORD_MAX)
+
+    @field_validator("name")
+    @classmethod
+    def _n(cls, v):
+        return None if v is None else _name(v)
+
+    _e = field_validator("email")(_text)
 
 
 class PasswordChange(BaseModel):
-    old_password: str
-    new_password: str = Field(min_length=6)
+    old_password: str = Field(max_length=200)
+    new_password: str = Field(min_length=6, max_length=PASSWORD_MAX)
 
 
 class PlanIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
+    name: str = Field(max_length=80)
     duration_days: int = Field(gt=0, le=3660)
-    price: int = Field(ge=0)
-    description: str | None = None
+    price: int = Field(ge=0, le=10_00_000)
+    description: str | None = Field(default=None, max_length=300)
     is_active: bool = True
+
+    _n = field_validator("name")(_name)
+    _d = field_validator("description")(_text)
 
 
 class PlanOut(PlanIn):
@@ -70,42 +121,53 @@ class PlanOut(PlanIn):
 
 
 class MemberCreate(BaseModel):
-    name: str = Field(min_length=2, max_length=120)
-    phone: str = Field(pattern=PHONE)
-    email: str | None = None
-    password: str | None = Field(default=None, min_length=6)
+    name: str = Field(max_length=120)
+    phone: str
+    email: str | None = Field(default=None, max_length=200)
+    password: str | None = Field(default=None, min_length=6, max_length=PASSWORD_MAX)
     gender: Literal["male", "female", "other"] | None = None
     dob: date | None = None
-    address: str | None = None
-    emergency_contact: str | None = None
+    address: str | None = Field(default=None, max_length=300)
+    emergency_contact: str | None = Field(default=None, max_length=100)
     joined_on: date | None = None
     trainer_id: int | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=2000)
     # optional: start a plan right away (paid at the desk)
     plan_id: int | None = None
     payment_method: Literal["cash", "upi"] | None = None
     utr: str | None = None
 
-    _p = field_validator("phone", mode="before")(_clean_phone)
+    _p = field_validator("phone", mode="before")(_phone)
+    _n = field_validator("name")(_name)
+    _t = field_validator("email", "address", "emergency_contact")(_text)
+    _u = field_validator("utr", mode="before")(_utr)
 
 
 class MemberUpdate(BaseModel):
-    name: str | None = None
-    phone: str | None = Field(default=None, pattern=PHONE)
-    email: str | None = None
+    name: str | None = Field(default=None, max_length=120)
+    phone: str | None = None
+    email: str | None = Field(default=None, max_length=200)
     gender: Literal["male", "female", "other"] | None = None
     dob: date | None = None
-    address: str | None = None
-    emergency_contact: str | None = None
+    address: str | None = Field(default=None, max_length=300)
+    emergency_contact: str | None = Field(default=None, max_length=100)
     trainer_id: int | None = None
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=2000)
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=6, max_length=PASSWORD_MAX)
 
-    @field_validator("phone", mode="before")
+    _p = field_validator("phone", mode="before")(_phone)
+    _t = field_validator("email", "address", "emergency_contact")(_text)
+
+    @field_validator("name")
     @classmethod
-    def _cp(cls, v):
-        return _clean_phone(v) if v else v
+    def _n(cls, v):
+        return None if v is None else _name(v)
+
+    @field_validator("password", mode="before")
+    @classmethod
+    def _pw(cls, v):
+        return v or None  # empty box = keep the current password
 
 
 class MembershipOut(BaseModel):
@@ -173,17 +235,20 @@ class DeskPaymentIn(BaseModel):
     plan_id: int
     method: Literal["cash", "upi"]
     utr: str | None = None
-    code: str | None = None
+    code: str | None = Field(default=None, max_length=30)
     amount: int | None = Field(default=None, ge=0)
     discount_reason: str | None = Field(default=None, max_length=120)
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=300)
+
+    _u = field_validator("utr", mode="before")(_utr)
+    _t = field_validator("discount_reason", "note")(_text)
 
 
 class UpiSubmitIn(BaseModel):
     """Member says they paid via UPI QR and gives the UTR / reference no."""
     plan_id: int
     utr: str = Field(min_length=6, max_length=40)
-    code: str | None = None
+    code: str | None = Field(default=None, max_length=30)
 
     @field_validator("utr")
     @classmethod
@@ -195,7 +260,7 @@ class UpiSubmitIn(BaseModel):
 
 
 class RejectIn(BaseModel):
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=300)
 
 
 class AttendanceOut(BaseModel):
@@ -209,8 +274,8 @@ class AttendanceOut(BaseModel):
 
 
 class WorkoutIn(BaseModel):
-    workout: str = ""
-    diet: str = ""
+    workout: str = Field(default="", max_length=10_000)
+    diet: str = Field(default="", max_length=10_000)
 
 
 class WorkoutOut(WorkoutIn):
@@ -224,9 +289,9 @@ class GymSettingsIn(BaseModel):
     gym_name: str = Field(min_length=2, max_length=120)
     upi_id: str = Field(default="", max_length=100)
     upi_payee_name: str = Field(default="", max_length=120)
-    phone: str = ""
-    address: str = ""
-    timings: str = ""
+    phone: str = Field(default="", max_length=20)
+    address: str = Field(default="", max_length=300)
+    timings: str = Field(default="", max_length=200)
     expiry_alert_days: int = Field(default=7, ge=1, le=60)
 
     @field_validator("upi_id")
@@ -243,7 +308,7 @@ class GymSettingsOut(GymSettingsIn):
 
 
 class CheckinIn(BaseModel):
-    token: str
+    token: str = Field(max_length=64)
 
 
 class OfferIn(BaseModel):
@@ -302,8 +367,8 @@ class QuoteOut(BaseModel):
 
 
 class DeviceIn(BaseModel):
-    serial: str = Field(min_length=3, max_length=40)
-    name: str = Field(default="Entrance", max_length=80)
+    serial: str = Field(min_length=3, max_length=40, pattern=r"^\s*[A-Za-z0-9_-]+\s*$")
+    name: str = Field(default="Entrance", min_length=1, max_length=80)
 
 
 class DeviceOut(BaseModel):
@@ -324,7 +389,7 @@ DATA_IMAGE = r"^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
 
 
 class JoinIn(BaseModel):
-    token: str
+    token: str = Field(max_length=64)
     name: str = Field(min_length=2, max_length=120)
     guardian_name: str = Field(min_length=2, max_length=120)
     dob: date
@@ -332,7 +397,7 @@ class JoinIn(BaseModel):
     purpose: str = Field(min_length=1, max_length=200)
     preferred_timings: str = Field(min_length=1, max_length=60)
     address: str = Field(min_length=5, max_length=300)
-    phone: str = Field(pattern=PHONE)
+    phone: str
     gender: Literal["male", "female"]
     height_cm: int = Field(ge=80, le=250)
     weight_kg: int = Field(ge=20, le=250)
@@ -340,7 +405,7 @@ class JoinIn(BaseModel):
     signature: str = Field(min_length=100, max_length=200_000, pattern=DATA_IMAGE)
     agree: bool
 
-    _p = field_validator("phone", mode="before")(_clean_phone)
+    _p = field_validator("phone", mode="before")(_phone)
 
     @field_validator("name", "guardian_name", "qualification", "purpose", "preferred_timings", "address")
     @classmethod
@@ -377,3 +442,4 @@ class AdmissionOut(BaseModel):
     signature: str | None
     joined_on: date
     terms_accepted_at: datetime | None
+

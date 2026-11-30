@@ -3,7 +3,12 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { IS_DEMO } from "../api";
 import { useAuth } from "../auth";
 import { useApi } from "../hooks";
-import { Button, ErrorText, Field, PlateMark } from "../ui";
+import { Button, ErrorText, Field, PlateMark, useDocTitle } from "../ui";
+
+const DEMO = [
+  { role: "Owner", phone: "9000000000", pw: "owner123" }, { role: "Desk staff", phone: "9111111111", pw: "pass123" },
+  { role: "Trainer", phone: "9222222222", pw: "pass123" }, { role: "Member", phone: "9845012345", pw: "9845012345" },
+];
 
 export default function Login() {
   const { login } = useAuth();
@@ -14,13 +19,15 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const [show, setShow] = useState(false);
+  useDocTitle("Sign in");
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
+  async function submit(e: FormEvent | null, as?: { phone: string; pw: string }) {
+    e?.preventDefault();
     setErr("");
     setBusy(true);
     try {
-      await login(phone, password);
+      await login(as?.phone ?? phone, as?.pw ?? password);
       const next = params.get("next");
       nav(next && next.startsWith("/") && !next.startsWith("/login") ? next : "/", { replace: true });
     } catch (e) {
@@ -48,20 +55,31 @@ export default function Login() {
         <form onSubmit={submit} className="w-full max-w-[380px] space-y-4">
           <h2 className="h-display text-[32px] font-bold">Sign in</h2>
           <Field label="Mobile number">
-            <input className="input" inputMode="tel" autoComplete="username" value={phone}
-              onChange={(e) => setPhone(e.target.value)} placeholder="10-digit number" required />
+            <span className="relative block">
+              <span aria-hidden className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted">+91</span>
+              <input className="input tabular !pl-12 tracking-wide" inputMode="numeric" autoComplete="username" value={phone}
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, "").slice(-10))} placeholder="10-digit number" required />
+            </span>
           </Field>
           <Field label="Password" hint="New members: your first password is your mobile number.">
-            <input className="input" type="password" autoComplete="current-password" value={password}
-              onChange={(e) => setPassword(e.target.value)} required />
+            <span className="relative block">
+              <input className="input !pr-16" type={show ? "text" : "password"} autoComplete="current-password" value={password}
+                onChange={(e) => setPassword(e.target.value)} required />
+              <button type="button" onClick={() => setShow((v) => !v)} aria-pressed={show}
+                className="absolute inset-y-0 right-1 my-1 rounded px-2.5 text-sm font-semibold text-muted hover:text-ink">{show ? "Hide" : "Show"}</button>
+            </span>
           </Field>
           <ErrorText>{err}</ErrorText>
           <Button type="submit" size="lg" busy={busy}>Sign in</Button>
           {IS_DEMO && (
             <div className="rounded-lg bg-plate-yellow-soft px-3.5 py-3 text-sm text-[#6b5100]">
-              <div className="font-semibold">Demo logins</div>
-              Owner 9000000000 / owner123<br />Desk staff 9111111111 / pass123<br />Trainer 9222222222 / pass123<br />Member 9845012345 / 9845012345
-              <div className="mt-1">Or tap the yellow Demo button in the corner.</div>
+              <div className="mb-2 font-semibold">Demo: tap to sign in as</div>
+              <div className="grid grid-cols-2 gap-2">
+                {DEMO.map((d) => (
+                  <button key={d.role} type="button" disabled={busy} onClick={() => submit(null, { phone: d.phone, pw: d.pw })}
+                    className="min-h-[40px] rounded-md border border-[#ecd58a] bg-white font-semibold text-ink transition-transform active:scale-[.97]">{d.role}</button>
+                ))}
+              </div>
             </div>
           )}
           {gym?.phone && <p className="text-sm text-muted">Forgot your password? Call the front desk on {gym.phone}.</p>}

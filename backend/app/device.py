@@ -22,6 +22,12 @@ from .services import member_status, now_local
 
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=5)
+RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine rebooted, network dropped)
+
+
+def _member_by_pin(db: Session, pin: str) -> Member | None:
+    # PINs are our member ids; anything else (or absurdly long) is not one of ours
+    return db.get(Member, int(pin)) if pin.isdigit() and len(pin) <= 9 else None
 
 
 def pin_of(member: Member) -> str:
@@ -104,7 +110,10 @@ def get_device(db: Session, serial: str) -> Device:
     """Unknown machines are recorded as inactive until the owner approves them."""
     d = db.scalar(select(Device).where(Device.serial == serial))
     if d is None:
-        d = Device(serial=serial, name="New machine", is_active=False)
+        d = Device(serial=serial, name="New machine", is_active=False, attlog_stamp="0", operlog_stamp="0")
+        waiting = db.scalar(select(func.count()).select_from(Device).where(Device.is_active.is_(False))) or 0
+        if waiting >= 20:
+            return d  # someone is making up serials: answer, but don't store them
         db.add(d)
     d.last_seen = now_local()
     db.flush()
@@ -149,9 +158,9 @@ def handle_attlog(db: Session, d: Device, text: str) -> int:
         except ValueError:
             continue
         n += 1
-        member = db.get(Member, int(pin)) if pin.isdigit() else None
+        member = _member_by_pin(db, pin)
         if member is None:
-            db.add(Punch(device_id=d.id, pin=pin, punched_at=at, result="unknown"))
+            db.add(Punch(device_id=d.id, pin=pin[:20], punched_at=at, result="unknown"))
             continue
         if member.device_enabled is None:
             member.device_enabled = True  # enrolled on the machine before this app: it is on there
@@ -177,10 +186,7 @@ def handle_operlog(db: Session, d: Device, text: str) -> int:
         line = line.strip()
         head, _, body = line.partition(" ")
         kv = _kv(body)
-        pin = kv.get("PIN") or kv.get("Pin")
-        if not pin or not pin.isdigit():
-            continue
-        member = db.get(Member, int(pin))
+        member = _member_by_pin(db, kv.get("PIN") or kv.get("Pin") or "")
         if member is None:
             continue
         if head == "USER":
@@ -188,7 +194,10 @@ def handle_operlog(db: Session, d: Device, text: str) -> int:
             member.device_enabled = True
             n += 1
         elif head in ("FP", "BIODATA"):
-            fid = int(kv.get("FID") or kv.get("No") or 0)
+            fid_s = kv.get("FID") or kv.get("No") or "0"
+            if not fid_s.isdigit() or len(fid_s) > 3:
+                continue
+            fid = int(fid_s)
             kind = "FP" if head == "FP" else "BIODATA"
             t = db.scalar(select(FingerTemplate).where(FingerTemplate.member_id == member.id, FingerTemplate.fid == fid))
             if t is None:
@@ -202,11 +211,28 @@ def handle_operlog(db: Session, d: Device, text: str) -> int:
     return n
 
 
+def _requeue_unconfirmed(db: Session, d: Device) -> None:
+    """A command the machine took but never confirmed goes out again, unless a newer command for the
+    same member has replaced it (re-sending an old "add" after a newer "remove" would let them back in)."""
+    stale = db.scalars(select(DeviceCommand).where(
+        DeviceCommand.device_id == d.id, DeviceCommand.status == "sent",
+        DeviceCommand.sent_at < now_local() - RESEND_AFTER)).all()
+    for c in stale:
+        newer = c.member_id is not None and db.scalar(select(DeviceCommand.id).where(
+            DeviceCommand.device_id == d.id, DeviceCommand.member_id == c.member_id,
+            DeviceCommand.id > c.id).limit(1))
+        c.status = "failed" if newer else "pending"
+        if newer:
+            c.return_code = "replaced"
+
+
 def next_commands(db: Session, d: Device, limit: int = 20) -> str:
     if d.last_sweep is None or now_local() - d.last_sweep > SWEEP_EVERY:
         d.last_sweep = now_local()
         sweep(db)
         db.flush()
+    _requeue_unconfirmed(db, d)
+    db.flush()
     cmds = list(db.scalars(
         select(DeviceCommand).where(DeviceCommand.device_id == d.id, DeviceCommand.status == "pending")
         .order_by(DeviceCommand.id).limit(limit)
@@ -227,7 +253,7 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
         c = db.get(DeviceCommand, int(fields["ID"]))
         if c is None or c.device_id != d.id:
             continue
-        code = fields.get("Return", "")
+        code = fields.get("Return", "")[:20]
         c.return_code = code
         c.status = "done" if code.lstrip("-").isdigit() and int(code) >= 0 else "failed"
         n += 1

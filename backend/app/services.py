@@ -82,21 +82,31 @@ def activate_membership(db: Session, ms: Membership) -> None:
     ms.status = "active"
 
 
-def next_receipt_no(db: Session) -> str:
-    n = db.scalar(select(func.count()).select_from(Payment).where(Payment.receipt_no.is_not(None))) or 0
-    return f"R{today():%y%m}-{n + 1:05d}"
+def receipt_no_for(payment: Payment) -> str:
+    """Built from the payment's own id, so two desks confirming at the same moment never collide."""
+    return f"R{today():%y%m}-{payment.id:05d}"
 
 
-def next_member_code(db: Session) -> str:
-    n = db.scalar(select(func.max(Member.id))) or 0
-    return f"M{n + 1:04d}"
+def add_member(db: Session, member: Member) -> Member:
+    """Insert, then derive the code from the database id (unique by construction, no race)."""
+    member.code = f"tmp-{secrets.token_hex(6)}"
+    db.add(member)
+    db.flush()
+    member.code = f"M{member.id:04d}"
+    return member
+
+
+def is_default_password(user) -> bool:
+    """Members start with their mobile number as the password; they must pick their own."""
+    from .auth import verify_password
+    return user.role == "member" and verify_password(user.phone, user.password_hash)
 
 
 def mark_verified(db: Session, payment: Payment, by_user_id: int) -> None:
     payment.status = "verified"
     payment.verified_by = by_user_id
     payment.verified_at = now_local()
-    payment.receipt_no = next_receipt_no(db)
+    payment.receipt_no = receipt_no_for(payment)
     if payment.membership is not None:
         activate_membership(db, payment.membership)
 
@@ -137,3 +147,4 @@ def require_found(obj, what: str = "Item"):
     if obj is None:
         raise HTTPException(404, f"{what} not found")
     return obj
+

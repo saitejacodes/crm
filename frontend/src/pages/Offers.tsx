@@ -33,7 +33,7 @@ function plusDays(iso: string, n: number) {
 
 export default function Offers() {
   const toast = useToast();
-  const { data, reload } = useApi<Offer[]>("/api/offers");
+  const { data, error, reload } = useApi<Offer[]>("/api/offers");
   const { data: plans } = useApi<Plan[]>("/api/plans");
   const [edit, setEdit] = useState<{ id: number | null; d: Draft } | null>(null);
 
@@ -66,7 +66,7 @@ export default function Offers() {
         ))}
       </div>
 
-      {!data ? <Spinner /> : !data.length ? <Empty>No offers yet. Use a quick start above, or create your own.</Empty> : (
+      {!data ? <Spinner error={error} retry={reload} /> : !data.length ? <Empty>No offers yet. Use a quick start above, or create your own.</Empty> : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {data.map((o) => {
             const st = STATE[o.state];

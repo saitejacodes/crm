@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { api } from "../api";
+import { api, tokenStore } from "../api";
 import { Button, ErrorText, Field, PageTitle, Panel, useToast } from "../ui";
 
 export default function ChangePassword() {
@@ -14,9 +14,10 @@ export default function ChangePassword() {
     setBusy(true);
     setErr("");
     try {
-      await api("/api/auth/password", { body: { old_password: oldPw, new_password: pw } });
+      const r = await api<{ token?: string }>("/api/auth/password", { body: { old_password: oldPw, new_password: pw } });
+      if (r.token) tokenStore.set(r.token);
       setOld(""); setPw("");
-      toast("Password changed.");
+      toast("Password changed. You're signed out on every other phone and computer.");
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   return (

@@ -11,7 +11,7 @@ export default function Payments() {
   const { user } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useState<Tab>("pending");
-  const { data, reload } = useApi<Payment[]>(`/api/payments?status=${tab}`);
+  const { data, error, reload } = useApi<Payment[]>(`/api/payments?status=${tab}`);
   const [busy, setBusy] = useState<number | null>(null);
 
   async function act(p: Payment, ok: boolean) {
@@ -47,7 +47,7 @@ export default function Payments() {
           Open the bank app, find the UTR number, then tap Confirm. The plan and fingerprint access update straight away.
         </p>
       )}
-      {!data ? <Spinner /> : (<>
+      {!data ? <Spinner error={error} retry={reload} /> : (<>
         {/* phone: one card per payment, buttons always in view */}
         <div className="overflow-hidden rounded-xl border border-line bg-white md:hidden">
           {data.map((p) => (

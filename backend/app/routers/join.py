@@ -1,13 +1,14 @@
 """New-member admission form. The owner shows a QR; the person fills the form on their own phone."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..auth import STAFF, hash_password, require
 from ..db import get_db
 from ..models import Member, User
+from ..ratelimit import client_ip, join_submits
 from ..schemas import JoinIn
-from ..services import JOIN_TTL_SECONDS, get_gym, join_token, join_token_valid, next_member_code, now_local, today
+from ..services import JOIN_TTL_SECONDS, get_gym, join_token, join_token_valid, now_local, today, add_member
 
 router = APIRouter(prefix="/api/join", tags=["admission form"])
 
@@ -25,7 +26,10 @@ def check(token: str, db: Session = Depends(get_db)):
 
 
 @router.post("", status_code=201)
-def submit(body: JoinIn, db: Session = Depends(get_db)):
+def submit(body: JoinIn, request: Request, db: Session = Depends(get_db)):
+    ip = client_ip(request)
+    join_submits.check(ip)
+    join_submits.hit(ip)
     gym = get_gym(db)
     if not join_token_valid(gym.checkin_secret, body.token):
         raise HTTPException(400, "This form link has expired. Ask the gym to show a new QR code.")
@@ -33,16 +37,16 @@ def submit(body: JoinIn, db: Session = Depends(get_db)):
         raise HTTPException(400, "Please accept the terms and conditions")
     if db.scalar(select(User).where(User.phone == body.phone)):
         raise HTTPException(409, "This mobile number is already a member. Log in with it instead.")
-    # first password = mobile number, same as members added at the desk
+    # first password = mobile number; the app makes them set their own on first login
     u = User(name=body.name, phone=body.phone, password_hash=hash_password(body.phone), role="member")
     db.add(u)
     db.flush()
     m = Member(
-        user_id=u.id, code=next_member_code(db), joined_on=today(), gender=body.gender, dob=body.dob,
+        user_id=u.id, joined_on=today(), gender=body.gender, dob=body.dob,
         address=body.address, guardian_name=body.guardian_name, qualification=body.qualification,
         purpose=body.purpose, preferred_timings=body.preferred_timings, height_cm=body.height_cm,
         weight_kg=body.weight_kg, photo=body.photo, signature=body.signature, terms_accepted_at=now_local(),
     )
-    db.add(m)
+    add_member(db, m)
     db.commit()
     return {"code": m.code, "name": u.name, "phone": u.phone}

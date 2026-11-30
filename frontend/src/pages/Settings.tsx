@@ -6,12 +6,12 @@ import { Button, ErrorText, Field, PageTitle, Panel, Spinner, useToast } from ".
 
 export default function Settings() {
   const toast = useToast();
-  const { data } = useApi<GymSettings>("/api/settings");
+  const { data, error, reload } = useApi<GymSettings>("/api/settings");
   const [f, setF] = useState<GymSettings | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (data) setF(data); }, [data]);
-  if (!f) return <Spinner />;
+  if (!f) return <Spinner error={error} retry={reload} />;
   const set = (k: keyof GymSettings) => (e: { target: { value: string } }) => setF({ ...f, [k]: k === "expiry_alert_days" ? Number(e.target.value) || 0 : e.target.value });
 
   async function save(e: FormEvent) {

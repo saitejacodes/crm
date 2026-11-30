@@ -9,7 +9,7 @@ export default function Workouts() {
   const { user } = useAuth();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
-  const { data: members } = useApi<Member[]>("/api/members");
+  const { data: members, error, reload } = useApi<Member[]>("/api/members");
   const [q, setQ] = useState("");
   const pool = useMemo(() => (members ?? []).filter((m) => m.is_active && m.status !== "new"), [members]);
   const picked = params.has("member"); // on phones: list first, then the editor on its own screen
@@ -31,7 +31,7 @@ export default function Workouts() {
     } catch (e) { toast((e as Error).message); } finally { setBusy(false); }
   }
 
-  if (!members) return <Spinner />;
+  if (!members) return <Spinner error={error} retry={reload} />;
   return (
     <div>
       <PageTitle>Workout and diet plans</PageTitle>

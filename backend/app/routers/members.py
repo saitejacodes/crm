@@ -12,7 +12,7 @@ from ..schemas import (
 from ..device import sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
-from ..services import get_gym, mark_verified, next_member_code, now_local, require_found, today
+from ..services import add_member, get_gym, mark_verified, now_local, require_found, today
 
 router = APIRouter(prefix="/api/members", tags=["members"])
 
@@ -40,7 +40,11 @@ def _validate_trainer(db: Session, trainer_id: int | None):
 
 def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff: User) -> Payment:
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
-    if body.method == "upi" and body.utr and db.scalar(select(Payment).where(Payment.utr == body.utr)):
+    if member.id and db.scalar(select(Payment).where(Payment.member_id == member.id, Payment.status == "pending")):
+        # taking cash now and confirming their UPI later would give them two plans
+        raise HTTPException(409, f"{member.user.name} has a UPI payment waiting. Confirm or reject it under Payments first.")
+    utr = body.utr if body.method == "upi" else None
+    if utr and db.scalar(select(Payment).where(Payment.utr == utr)):
         raise HTTPException(409, "This UTR was already used for another payment")
     if body.amount is not None and body.amount != plan.price:
         if staff.role != "owner":
@@ -55,7 +59,7 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
     db.add(ms)
     db.flush()
     p = Payment(member_id=member.id, membership_id=ms.id, amount=amount, method=body.method,
-                utr=body.utr or None, note=body.note, status="pending")
+                utr=utr, note=body.note, status="pending")
     p.membership = ms
     db.add(p)
     db.flush()
@@ -100,12 +104,11 @@ def create_member(body: MemberCreate, staff: User = Depends(require(*STAFF)), db
              password_hash=hash_password(password), role="member")
     db.add(u)
     db.flush()
-    m = Member(user_id=u.id, code=next_member_code(db), gender=body.gender, dob=body.dob,
+    m = Member(user_id=u.id, gender=body.gender, dob=body.dob,
                address=body.address, emergency_contact=body.emergency_contact,
                joined_on=body.joined_on or today(), trainer_id=body.trainer_id, notes=body.notes)
     m.user = u
-    db.add(m)
-    db.flush()
+    add_member(db, m)
     if body.plan_id:
         record_desk_payment(
             db, m, DeskPaymentIn(plan_id=body.plan_id, method=body.payment_method or "cash", utr=body.utr), staff
@@ -130,6 +133,9 @@ def update_member(member_id: int, body: MemberUpdate, _: User = Depends(require(
                   db: Session = Depends(get_db)):
     m = require_found(db.get(Member, member_id), "Member")
     data = body.model_dump(exclude_unset=True)
+    for k in ("name", "phone", "is_active", "password"):  # these can't be blanked, only changed
+        if data.get(k) is None:
+            data.pop(k, None)
     if "trainer_id" in data:
         _validate_trainer(db, data["trainer_id"])
     if data.get("phone") and data["phone"] != m.user.phone:
@@ -206,3 +212,4 @@ def put_workout(member_id: int, body: WorkoutIn, user: User = Depends(require(*S
     w.updated_at = now_local()
     db.commit()
     return workout_out(db, member_id)
+

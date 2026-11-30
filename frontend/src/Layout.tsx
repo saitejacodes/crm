@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, Suspense } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { api, type Role } from "./api";
 import { useAuth } from "./auth";
 import { useApi } from "./hooks";
-import { PlateMark } from "./ui";
+import { PlateMark, Spinner } from "./ui";
 
 type Item = { to: string; label: string; short?: string; roles: Role[] };
 
@@ -97,7 +97,7 @@ export default function Layout() {
       </header>
 
       <main className="min-w-0 flex-1 px-4 pb-28 pt-5 sm:px-8 md:pb-16 md:pt-7">
-        <div className="mx-auto max-w-[1120px]"><Outlet /></div>
+        <div className="mx-auto max-w-[1120px]"><Suspense fallback={<Spinner rows={4} />}><Outlet /></Suspense></div>
       </main>
 
       {/* phone bottom tabs: thumb-reach, labelled, no hidden menu */}
