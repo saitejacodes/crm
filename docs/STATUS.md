@@ -79,7 +79,7 @@ real machine. Going live needs your answers (below), then [GO_LIVE.md](GO_LIVE.m
   - 150 members imported cleanly. Today, Members, Payments, the reminder round and the machine check each answer in about 16 ms on SQLite and on Postgres.
   - At phone width (360px): add, approve, renew, remind and Machine are each 1 tap from Today, and today's money shows on Today.
   - Renewals, custom price, undo and the reminder round are covered by their own tests (test_money, test_whatsapp).
-- **New docs:** [OWNER_GUIDE.md](OWNER_GUIDE.md) (one page, English, no screenshots yet: questions 95–96) and [GO_LIVE.md](GO_LIVE.md).
+- **New docs:** [OWNER_GUIDE.md](OWNER_GUIDE.md) (one page, English, with 7 demo screenshots; Telugu is question 96) and [GO_LIVE.md](GO_LIVE.md).
 
 ### Checker fixes (after the review)
 - Wrong question numbers fixed: before go-live you need questions 1–4 and 87–93 (I had written 9 for the address; it is 4).
@@ -850,7 +850,7 @@ works that way, so nothing changed in the code. In particular:
 Not built, because nobody said yes: Sentry error reports (90), a weekly members list (91), eslint (94), slower machine
 check-ins (93).
 
-Accepted and still to do: screenshots for the owner guide from the demo (95).
+Done: screenshots for the owner guide from the demo (95), in `docs/screens/`, made by `scripts/owner_guide_screens.mjs`.
 
 **Still open, they need real answers:** 1 (register), 2 (machine model), 3 (prices), 4 (address and phones),
 5 (Terms & Conditions), 9 (who else is on the machine), 81 (test member), 87 (Neon or Supabase), 88 (how the machine
