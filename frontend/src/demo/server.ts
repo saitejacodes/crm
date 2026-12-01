@@ -36,6 +36,8 @@ interface DB {
   v: number; seq: number; receipt_seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
   device: { serial: string; name: string; added: boolean } | null; punches: PU[]; du: DU[]; sync_mode: Mode;
+  /** changes the machine refused (Machine page); made on first look */
+  refused?: { id: number; member_id: number; what: string; meaning: string; attempts: number; at: string }[];
   jr: JR[]; terms: { version: number; text: string };
   /** the change history (added later; older saved demos start without it) */
   log?: { id: number; at: string; user_id: number | null; action: string; entity: string; entity_id: number | null;
@@ -709,6 +711,33 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       return { cannot_block: cannot, not_enrolled: notEn };
     }
     need(u, "owner");
+    if (b1 === "commands") {
+      const m0 = db.members.find((m) => status(m).status === "active");
+      db.refused ??= m0 ? [{ id: 900001, member_id: m0.id, what: "Add to machine", meaning: "The machine is full", attempts: 1, at: atStamp(Date.now() - 3 * 3600000) }] : [];
+      const out = (r: NonNullable<DB["refused"]>[number]) => {
+        const m = memberById(r.member_id);
+        return { id: r.id, machine: db.device?.name ?? "Entrance", what: r.what, status: "failed", attempts: r.attempts, meaning: r.meaning, at: r.at,
+          member: m ? { id: m.id, code: m.code, name: userOf(m).name } : null };
+      };
+      if (b3 === "retry" && M_ === "POST") {
+        const r = db.refused.find((x) => x.id === Number(b2)) ?? fail(409, "This change isn't stuck.");
+        if (db.sync_mode === "off") fail(409, "Not needed any more: machine sync is off.");
+        db.refused = db.refused.filter((x) => x !== r);
+        return { ...out(r), status: "pending", meaning: "" };
+      }
+      const ids = q.get("ids");
+      if (ids) return ids.split(",").map((i) => ({ id: Number(i), machine: db.device?.name ?? "Entrance", what: "Add to machine", status: "done", attempts: 1, meaning: "", at: nowStamp(), member: null }));
+      return db.refused.map(out);
+    }
+    if (b1 === "test-member" && M_ === "POST") {
+      if (db.sync_mode === "off") fail(400, "Machine sync is off. Switch to 'Add paid members' in the Go-live checklist first.");
+      const m = memberById(Number(b.member_id)) ?? fail(404, "Member not found");
+      if (!["active", "expiring"].includes(status(m).status) || !userOf(m).is_active) fail(400, `${userOf(m).name}'s plan isn't paid. Test with a member who has paid.`);
+      if (!m.pin) fail(400, `${userOf(m).name} has no machine ID.`);
+      m.device_enabled = true;
+      logIt(u.id, "machine_test_member", "member", m.id, null, { machines: 1 });
+      return { command_ids: m.fp ? [nid(), nid()] : [nid()], fingerprints: m.fp ? 1 : 0 };
+    }
     const machine = machineRoute(M_, b1, b2, b3, q, b);
     if (machine !== undefined) return machine;
     if (b1 === "sync") { const c: Record<string, number> = {}; for (const m of db.members) { const r = syncDevice(m); c[r] = (c[r] ?? 0) + 1; } return c; }

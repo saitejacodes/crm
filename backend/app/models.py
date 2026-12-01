@@ -248,6 +248,20 @@ class DeviceCommand(Base):
     return_code: Mapped[str | None] = mapped_column(String(20), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
     sent_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # times sent to the machine
+
+
+class IclockLog(Base):
+    """What a machine sent and what we answered, kept 7 days while ICLOCK_DEBUG is on (fingerprints blanked)."""
+    __tablename__ = "iclock_log"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, index=True)
+    serial: Mapped[str] = mapped_column(String(40))
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(40))
+    query: Mapped[str] = mapped_column(String(400))
+    body: Mapped[str] = mapped_column(Text, default="")
+    reply: Mapped[str] = mapped_column(Text, default="")
 
 
 class FingerTemplate(Base):
@@ -264,6 +278,7 @@ class FingerTemplate(Base):
 class Punch(Base):
     """Every fingerprint punch. result: ok | expired | unknown | disabled"""
     __tablename__ = "punches"
+    __table_args__ = (Index("ix_punches_device_pin_at", "device_id", "pin", "punched_at"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     device_id: Mapped[int] = mapped_column(ForeignKey("devices.id"))
     pin: Mapped[str] = mapped_column(String(20))

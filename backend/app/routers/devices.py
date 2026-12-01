@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from .. import device as dev
 from ..auth import STAFF, require
 from ..db import get_db
-from ..models import Device, DeviceUser, Member, Membership, Punch, User
+from ..models import Device, DeviceCommand, DeviceUser, Member, Membership, Punch, User
 from ..schemas import DeviceIn, DeviceOut, DeviceUserOut
 from ..services import audit, local_day_bounds, require_found, today_local
 
@@ -19,24 +19,44 @@ iclock = APIRouter(prefix="/iclock", tags=["fingerprint machine"])
 Serial = Query(min_length=3, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")
 
 
+MAX_BODY = 10 * 1024 * 1024  # a full fingerprint read of a few thousand people is well under this
+
+
 def _text(s: str) -> PlainTextResponse:
     return PlainTextResponse(s)
 
 
+async def _body(request: Request) -> str:
+    """Machines send UTF-8, or GBK on older Chinese firmware. Read both; only mangle as a last resort."""
+    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+        raise HTTPException(413, "Too large")
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        raise HTTPException(413, "Too large")
+    return dev.decode_body(raw)
+
+
+def _log(db: Session, d: Device, request: Request, body: str, reply: str) -> str:
+    dev.debug_log(db, d, request.method, request.url.path, request.url.query, body, reply)
+    return reply
+
+
 @iclock.get("/cdata")
-def handshake(SN: str = Serial, db: Session = Depends(get_db)):
+def handshake(request: Request, SN: str = Serial, db: Session = Depends(get_db)):
     d = dev.get_device(db, SN)
     dev.first_read_if_needed(db, d)
+    reply = _log(db, d, request, "", dev.handshake_text(d))
     db.commit()
-    return _text(dev.handshake_text(d))
+    return _text(reply)
 
 
 @iclock.post("/cdata")
 async def upload(request: Request, SN: str = Serial, table: str = "", Stamp: str | None = None,
                  OpStamp: str | None = None, db: Session = Depends(get_db)):
-    body = (await request.body()).decode("utf-8", errors="replace")
+    body = await _body(request)
     d = dev.get_device(db, SN)
     if not d.is_active:  # not approved by the owner yet: accept and drop
+        _log(db, d, request, body, "OK")
         db.commit()
         return _text("OK")
     n = 0
@@ -50,23 +70,25 @@ async def upload(request: Request, SN: str = Serial, table: str = "", Stamp: str
             d.operlog_stamp = (OpStamp or Stamp)[:20]
     elif table in dev.TABLE_KIND:  # answer to DATA QUERY USERINFO / FINGERTMP
         n = dev.handle_users_upload(db, d, body, table)
+    reply = _log(db, d, request, body, f"OK: {n}")
     db.commit()
-    return _text(f"OK: {n}")
+    return _text(reply)
 
 
 @iclock.get("/getrequest")
-def getrequest(SN: str = Serial, db: Session = Depends(get_db)):
+def getrequest(request: Request, SN: str = Serial, db: Session = Depends(get_db)):
     d = dev.get_device(db, SN)
-    out = dev.next_commands(db, d) if d.is_active else "OK"
+    out = _log(db, d, request, "", dev.next_commands(db, d) if d.is_active else "OK")
     db.commit()
     return _text(out)
 
 
 @iclock.post("/devicecmd")
 async def devicecmd(request: Request, SN: str = Serial, db: Session = Depends(get_db)):
-    body = (await request.body()).decode("utf-8", errors="replace")
+    body = await _body(request)
     d = dev.get_device(db, SN)
     dev.handle_cmd_results(db, d, body)
+    _log(db, d, request, body, "OK")
     db.commit()
     return _text("OK")
 
@@ -110,6 +132,79 @@ def sync_now(_: User = Depends(require("owner")), db: Session = Depends(get_db))
     r = dev.sweep(db)
     db.commit()
     return r
+
+
+# ---------- changes the machine refused, Retry, and testing one member ----------
+
+def _cmd_out(db: Session, c: DeviceCommand) -> dict:
+    m = db.get(Member, c.member_id) if c.member_id else None
+    d = db.get(Device, c.device_id)
+    return {"id": c.id, "machine": d.name if d else "", "what": dev.command_what(c.command), "status": c.status,
+            "attempts": c.attempts or 0, "meaning": dev.result_text(c.return_code) if c.status == "failed" else "",
+            "at": c.sent_at or c.created_at,
+            "member": {"id": m.id, "code": m.code, "name": m.user.name} if m else None}
+
+
+@router.get("/commands")
+def machine_commands(status: str = Query("failed", pattern="^failed$"), ids: str = Query("", max_length=400),
+                     _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """Changes the machine refused (after its tries), or, with ids=, how a few commands are going."""
+    if ids.strip():
+        wanted = [int(x) for x in ids.split(",") if x.strip().isdigit()][:50]
+        rows = db.scalars(select(DeviceCommand).where(DeviceCommand.id.in_(wanted)).order_by(DeviceCommand.id))
+    else:
+        rows = db.scalars(select(DeviceCommand).where(
+            DeviceCommand.status == status,
+            or_(DeviceCommand.return_code.is_(None), DeviceCommand.return_code.not_in(dev.APP_CANCELLED)))
+            .order_by(DeviceCommand.id.desc()).limit(50))
+    return [_cmd_out(db, c) for c in rows]
+
+
+@router.post("/commands/{command_id}/retry")
+def retry_command(command_id: int, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    c = require_found(db.get(DeviceCommand, command_id), "Machine change")
+    if c.status != "failed":
+        raise HTTPException(409, "This change isn't stuck.")
+    ok, why = dev.still_wanted(db, c)
+    if not ok:
+        raise HTTPException(409, f"Not needed any more: {why}.")
+    before = {"status": c.status, "return_code": c.return_code, "attempts": c.attempts}
+    c.status, c.return_code, c.attempts, c.sent_at = "pending", None, 0, None
+    audit(db, user, "machine_command_retry", "device_command", c.id, before, {"status": "pending"})
+    db.commit()
+    return _cmd_out(db, c)
+
+
+class TestMemberIn(BaseModel):
+    member_id: int
+
+
+@router.post("/test-member")
+def test_member(body: TestMemberIn, user: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """Send one paid-up member (and their saved fingerprints) to the machine again, to see it work.
+    It only ever adds; it never removes anyone and never changes the sync mode."""
+    if dev.sync_mode(db) == "off":
+        raise HTTPException(400, "Machine sync is off. Switch to 'Add paid members' in the Go-live checklist first.")
+    m = require_found(db.get(Member, body.member_id), "Member")
+    name = m.user.name
+    if not dev.should_have_access(m):
+        raise HTTPException(400, f"{name}'s plan isn't paid. Test with a member who has paid.")
+    if not m.device_pin:
+        raise HTTPException(400, f"{name} has no machine ID.")
+    devices = dev.active_devices(db)
+    if not devices:
+        raise HTTPException(400, "Add the machine first.")
+    devices = dev.writable_devices(db, m, devices)
+    if not devices:
+        raise HTTPException(400, f"Machine ID {m.device_pin} is used by someone else on the machine, "
+                                 "or the users haven't been read from the machine yet.")
+    cmds = [DeviceCommand(device_id=d.id, member_id=m.id, command=text)
+            for d in devices for text in dev.enable_commands(m, dev.machine_privilege(db, m))]
+    db.add_all(cmds)
+    m.device_enabled = True
+    audit(db, user, "machine_test_member", "member", m.id, None, {"machines": len(devices)})
+    db.commit()
+    return {"command_ids": [c.id for c in cmds], "fingerprints": len(m.templates)}
 
 
 @router.get("/punches")

@@ -10,6 +10,7 @@ setup (Docker), `init` takes OWNER_PHONE / OWNER_PASSWORD / OWNER_NAME from the 
 """
 import argparse
 import getpass
+import json
 import re
 import sys
 from pathlib import Path
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 from .auth import end_all_sessions, hash_password, password_problem
 from .config import settings
 from .db import engine
-from .models import Plan, User
+from .models import IclockLog, Plan, User
 from .services import ensure_gym
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -147,12 +148,29 @@ def cmd_reset_owner_password() -> None:
     print("Password changed. Every device that was logged in as the owner has been logged out.")
 
 
+def cmd_iclock_log(out: str | None) -> None:
+    """Write the machine debug log (ICLOCK_DEBUG) as JSON lines, oldest first, for test fixtures."""
+    with Session(engine) as db:
+        rows = list(db.scalars(select(IclockLog).order_by(IclockLog.id)))
+    lines = [json.dumps({"at": r.at.isoformat(), "serial": r.serial, "method": r.method, "path": r.path,
+                         "query": r.query, "body": r.body, "reply": r.reply}, ensure_ascii=False) for r in rows]
+    text = "\n".join(lines) + ("\n" if lines else "")
+    if out:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(text)
+        print(f"Wrote {len(rows)} entries to {out}.")
+    else:
+        print(text, end="")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n")[0])
-    p.add_argument("command", choices=["init", "migrate", "create-owner", "reset-owner-password"])
+    p.add_argument("command", choices=["init", "migrate", "create-owner", "reset-owner-password", "iclock-log"])
+    p.add_argument("--out", help="iclock-log: file to write")
     args = p.parse_args(argv)
     {"init": init, "migrate": lambda: migrate(), "create-owner": cmd_create_owner,
-     "reset-owner-password": cmd_reset_owner_password}[args.command]()
+     "reset-owner-password": cmd_reset_owner_password,
+     "iclock-log": lambda: cmd_iclock_log(args.out)}[args.command]()
 
 
 if __name__ == "__main__":

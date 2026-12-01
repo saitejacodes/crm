@@ -14,10 +14,68 @@
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
-| 7. Login | Done, checker fixes in | `f0f2157`, (this commit) |
-| 8. Machine hardening | Next | — |
+| 7. Login | Done, checker fixes in | `f0f2157`, `18d9d3f` |
+| 8. Machine hardening | Done, waiting for review | (this commit) |
+| 9. Hosting prep | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 8 report: the fingerprint machine, ready for the real unit
+
+The machine model number is still missing (question 2). Everything here works without it. Checking against the real model's manual is in `docs/MACHINE.md` (question 77).
+
+### What changed
+- **Reading what the machine sends:**
+  - Names in GBK (older Chinese firmware) or UTF-8 are both read correctly; before, GBK names came out garbled.
+  - A batch of punches the machine sends twice is stored once.
+  - A punch at 00:30 counts for that morning in the gym (stored in UTC).
+  - Uploads over 10 MB are refused.
+- **When the machine refuses a change:**
+  - Its code is turned into plain words, for example "The machine is full" or "The machine was busy".
+  - A change is sent at most 3 times. Before, an unconfirmed change was re-sent forever and a refused one never. Codes where trying again can't help stop at once.
+  - "This person isn't on the machine" counts as done for a removal.
+  - A late "done" from the machine is recorded; a late failure doesn't undo anything.
+- **Rule 3, checked again at the last moment:** just before a removal is sent, the app checks again:
+  - the mode is Full;
+  - it holds a fingerprint backup;
+  - the plan has really ended;
+  - the person is not a machine admin;
+  - the ID on the machine is theirs.
+
+  If any of these fails, the removal is not sent.
+- **Machine page:**
+  - It refreshes itself every 30 seconds while open: "Online · last heard 2 min ago" / "Offline since 30 Nov, 6:10 pm".
+  - New **Changes the machine refused** list, for example "Add to machine · Ravi Kumar (M0012): The machine is full. Tried 3 times.", each with **Retry**. Retry checks again that the change is still right, otherwise it says why ("Not needed any more: their plan is paid again."). The Change history shows "Sent a refused machine change again".
+  - New **Test one member**: pick a paid member, the app sends them and their saved fingerprints, then says "Done. Ask Ravi to put a finger on the machine." or "Didn't work: …". It only adds; it never removes anyone or changes the mode. It is switched off while sync is Off.
+- **Debug log for go-live day:** with `ICLOCK_DEBUG=1`, the app keeps 7 days of what the machine sends and what it answered. Fingerprints are blanked to their length. `python -m app.manage iclock-log --out FILE` exports it so the real machine's bodies become test cases.
+- **`docs/MACHINE.md`:** how it works, the sync modes and Rule 3, the error-code table, the debug log, the HTTP/HTTPS question for Prompt 9, what to do if the model has no ADMS, and the **15-minute go-live check**. The README's old, wrong machine lines ("user ID = member number", "removed when plan ends") now point there.
+- **Migration 0010:** a try count on each machine change, the debug log table, and an index for spotting repeated punches. Going back drops them; no gym data is lost.
+
+### How it was tested
+- Backend: 288 pass on SQLite; on Postgres 287 pass and 1 is skipped.
+- `tests/test_machine_hardening.py` has 20 new tests:
+  - GBK and UTF-8 names; the 10 MB cap;
+  - duplicate punches; IST to UTC with the gym-local day;
+  - sample bodies in all five formats (`tests/fixtures/iclock/`, marked "sample, not from the gym");
+  - busy tried 3 times then shown with its meaning; full not retried; unconfirmed gives up after 3 sends; late answers;
+  - at most 20 changes per poll;
+  - "not on the machine" counts as done; a removal for a non-member or a member with no backup is never sent; a removal after a renewal or a mode change is never sent;
+  - Retry refused when no longer safe, allowed when it is; Retry of an add;
+  - the refused list hides what the app cancelled itself;
+  - Test one member only adds and is refused while Off or for an unpaid member;
+  - owner only;
+  - the debug log blanks fingerprints and drops entries older than 7 days;
+  - migration 0010 up, down and up.
+- Migration 0010 on a copy of the audit DB: 8 members, 7 payments, ₹20,500, 9 logins and 2 machine commands unchanged; down to 0009 and up again OK.
+- Frontend: type check, real build and demo build pass.
+- One older test now gives its member a fingerprint backup, because the new last-moment check rightly refused to send a removal without one.
+- Demo at 360px: the refused list with Retry (refused while Off, then sent), and Test one member through to "Done".
+
+### Notes
+- The return-code meanings follow the ZKTeco PUSH protocol as commonly documented. They must be confirmed on the real model; `docs/MACHINE.md` says how.
+- Machine clock setting, a per-machine secret, and the newer firmware's extra endpoints were not built (beyond the plan; questions 82 and 84).
 
 ---
 
@@ -604,6 +662,10 @@ Not changed:
   - No email or SMS password reset.
   - Staff are not made to change the password the owner set at their next sign-in (plan item 5). See question 74.
 
+- Prompt 8:
+  - Staff still see the Machine page, but not the refused list, Retry or Test one member (owner only).
+  - No alerts to staff or trainers about refused changes; the member app has no "you're on the machine" status.
+
 ---
 
 ## What I need from you
@@ -709,3 +771,13 @@ Not changed:
 74. **Staff passwords:** when you reset a staff password, or someone still has an old short one, should the app make them pick their own at the next sign-in? (Now it doesn't.)
 75. **Device list:** it shows the browser and phone type, not the place or internet address. Enough?
 76. **Failed sign-ins:** do you want to see a count of wrong tries on Sign-in and security (for example "3 wrong tries yesterday")?
+
+### From Prompt 8 (fingerprint machine)
+77. **Machine model:** I built everything that doesn't depend on the model. Please still send the model number and a photo of the Comm / Cloud Server menu (question 2), so I can check the error codes and options against its manual.
+78. **Debug log:** on go-live day it keeps names and machine IDs for 7 days, with fingerprint data blanked. OK?
+79. **Refused changes:** after 3 failed tries a change shows only on the Machine page. Should Today show a warning too?
+80. **Door lock:** is the machine wired to a door lock or turnstile, or does it only record attendance?
+81. **Go-live day:** who is the test member? And is it OK to skip the "Full" removal test if the preview would remove anyone real that day?
+82. **Machine clock:** is it set to the right time (IST)? Should the app ever set it? (beyond the plan)
+83. **Faces or cards:** does the machine also read faces or cards, or only fingerprints? Face data is saved differently.
+84. **Fake punches:** anyone who knows the machine's serial number could send made-up punches. Add a secret check later? (beyond the plan)

@@ -1,0 +1,3 @@
+# sample, not from the gym · table=USERINFO (answer to DATA QUERY USERINFO)
+PIN=1	Name=RAVI K	Pri=0	Passwd=	Card=	Grp=1	TZ=0000000000000000	Verify=0
+PIN=2	Name=PRIYA S	Pri=14	Passwd=	Card=	Grp=1	TZ=0000000000000000	Verify=0

@@ -2,7 +2,7 @@
 from datetime import timedelta
 
 from app.db import SessionLocal
-from app.models import DeviceCommand
+from app.models import DeviceCommand, FingerTemplate
 from app.services import now_utc
 from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id, set_upi
@@ -101,6 +101,7 @@ def test_unconfirmed_command_is_sent_again_unless_replaced(client, owner):
     # an old unconfirmed "add" must not be re-sent once a newer command for the member exists
     client.patch(f"/api/members/{m['id']}", headers=owner, json={"is_active": False})
     with SessionLocal() as db:
+        db.add(FingerTemplate(member_id=m["id"], fid=0, kind="FP", raw="PIN=1\tFID=0\tTMP=abc"))  # a backup, so removing is allowed
         db.add(DeviceCommand(device_id=1, member_id=m["id"], command="DATA DELETE USERINFO PIN=1", status="pending"))
         old = db.query(DeviceCommand).filter(DeviceCommand.command.like("DATA UPDATE USERINFO%")).first()
         old.status, old.sent_at = "sent", now_utc() - timedelta(minutes=11)

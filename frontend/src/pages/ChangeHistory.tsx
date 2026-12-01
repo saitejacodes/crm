@@ -25,6 +25,8 @@ const SAID: Record<string, string> = {
   machine_user_unlink: "Unmatched a machine user",
   machine_user_ignore: "Marked a machine user as not a member",
   sync_mode_change: "Changed what the app may do to the machine",
+  machine_command_retry: "Sent a refused machine change again",
+  machine_test_member: "Tested one member on the machine",
   plan_create: "Added a plan",
   plan_update: "Changed a plan",
   offer_create: "Added an offer",

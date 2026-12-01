@@ -30,6 +30,8 @@ class Settings:
         self.timezone: str = env.get("GYM_TIMEZONE", "Asia/Kolkata")
         self.tz = ZoneInfo(self.timezone)
         self.member_app_enabled: bool = _flag(env.get("MEMBER_APP_ENABLED"))
+        # keep 7 days of what the machine sends (fingerprints blanked), to check a new machine's format
+        self.iclock_debug: bool = _flag(env.get("ICLOCK_DEBUG"))
         # link = WhatsApp opens with the message ready and a person presses send. An automatic sender
         # (WhatsApp Cloud API) would be another mode; it isn't built.
         self.whatsapp_mode: str = env.get("WHATSAPP_MODE", "link").strip().lower()

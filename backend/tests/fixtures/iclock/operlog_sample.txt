@@ -1,0 +1,4 @@
+# sample, not from the gym · table=OPERLOG (user and fingerprint lines)
+OPLOG 4	0	2026-11-30 06:00:00	1	0	0	0
+USER PIN=1	Name=RAVI K	Pri=0	Passwd=	Card=	Grp=1	TZ=0000000000000000	Verify=0
+FP PIN=1	FID=6	Size=8	Valid=1	TMP=QUJDREVGR0g=

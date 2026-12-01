@@ -1,0 +1,2 @@
+# sample, not from the gym · table=BIODATA (newer firmware)
+Pin=1	No=0	Index=6	Valid=1	Duress=0	Type=1	MajorVer=10	MinorVer=0	Format=0	Tmp=QUJDREVGR0g=

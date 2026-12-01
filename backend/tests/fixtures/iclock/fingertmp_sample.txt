@@ -1,0 +1,2 @@
+# sample, not from the gym · table=FINGERTMP (answer to DATA QUERY FINGERTMP)
+PIN=1	FID=6	Size=8	Valid=1	TMP=QUJDREVGR0g=

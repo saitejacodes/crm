@@ -1,9 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { api, fmtDate, fmtTime, todayISO, type Device, type MachineUser, type Punch, type SyncModeInfo } from "../api";
 import MemberPicker from "../components/MemberPicker";
 import { useApi } from "../hooks";
-import { Button, Empty, ErrorText, Field, PageTitle, Panel, Segmented, Spinner, useToast } from "../ui";
+import { Button, Empty, ErrorText, Field, Modal, PageTitle, Panel, Segmented, Spinner, useToast } from "../ui";
 
 interface Mismatch {
   punches: number;
@@ -11,6 +11,18 @@ interface Mismatch {
   got_in_without_plan: { member_id: number; code: string; name: string; why: string; punches: number; last: string }[];
 }
 const MODE_TEXT = { off: "Only reading the machine", add_only: "Adding paid members, removing nobody", full: "Adding paid members and removing ended plans" };
+
+/** A change for the machine (add, fingerprint, remove, read) and how it went. */
+interface MachineCmd {
+  id: number; machine: string; what: string; status: "pending" | "sent" | "done" | "failed"; attempts: number;
+  meaning: string; at: string; member: { id: number; code: string; name: string } | null;
+}
+
+/** "just now", "4 min ago", "2 hours ago" */
+function ago(at: string) {
+  const min = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60000));
+  return min < 1 ? "just now" : min < 60 ? `${min} min ago` : `${Math.round(min / 60)} hours ago`;
+}
 
 interface Attention { cannot_block: { id: number; code: string; name: string; pin: string }[]; not_enrolled: { id: number; code: string; name: string; pin: string }[] }
 
@@ -27,6 +39,15 @@ export default function Machine() {
   const { data: punches, reload: reloadPunches } = useApi<Punch[]>("/api/devices/punches?limit=30");
   const { data: att, reload: reloadAtt } = useApi<Attention>("/api/devices/attention");
   const { data: sm } = useApi<SyncModeInfo>("/api/devices/sync-mode");
+  const { data: failed, reload: reloadFailed } = useApi<MachineCmd[]>("/api/devices/commands?status=failed");
+  const [testing, setTesting] = useState(false);
+  // keep the page live while it's open: status, punches and stuck changes every 30 seconds
+  useEffect(() => {
+    const t = window.setInterval(() => {
+      if (document.visibilityState === "visible") { reload(); reloadPunches(); reloadAtt(); reloadFailed(); }
+    }, 30000);
+    return () => window.clearInterval(t);
+  }, [reload, reloadPunches, reloadAtt, reloadFailed]);
   const { data: mm } = useApi<Mismatch>(`/api/devices/mismatch?day=${todayISO()}`);
   const [serial, setSerial] = useState("");
   const [name, setName] = useState("Entrance");
@@ -85,14 +106,29 @@ export default function Machine() {
             <span aria-hidden className="h-3.5 w-3.5 rounded-full" style={{ background: d.online ? "#1b8a4f" : "#c8283b" }} />
             <div className="min-w-[200px] flex-1">
               <div className="font-semibold">{d.name} <span className="font-normal text-muted">serial {d.serial}</span></div>
-              <div className="text-sm text-muted">{d.online ? "Online" : d.last_seen ? `Offline, last seen ${fmtDate(d.last_seen)} ${fmtTime(d.last_seen)}` : "Waiting for the machine to connect"}
+              <div className="text-sm text-muted">{d.online ? `Online · last heard ${ago(d.last_seen!)}` : d.last_seen ? `Offline since ${fmtDate(d.last_seen)}, ${fmtTime(d.last_seen)}` : "Waiting for the machine to connect"}
                 {d.pending_commands > 0 && `, ${d.pending_commands} changes waiting to reach it`}</div>
               {d.users_on_machine > 0 && <div className="text-sm text-muted">{d.users_on_machine} people on it, {d.with_fingerprint} with a fingerprint{d.unlinked > 0 && <>, <strong className="text-[#6b5100]">{d.unlinked} not matched</strong></>}</div>}
             </div>
-            <Button size="sm" variant="line" onClick={() => readUsers(d)}>Read users</Button>
-            <Button size="sm" variant="ghost" onClick={() => remove(d)}>Stop syncing</Button>
+            <Button size="sm" variant="line" className="min-h-[44px]" onClick={() => readUsers(d)}>Read users</Button>
+            <Button size="sm" variant="ghost" className="min-h-[44px]" onClick={() => remove(d)}>Stop syncing</Button>
           </div>
         ))}
+
+        {active.length > 0 && <Refused rows={failed} onDone={() => { reloadFailed(); reload(); }} />}
+
+        {active.length > 0 && sm && (
+          <div className="flex flex-wrap items-center gap-3 rounded-[10px] border border-line bg-white px-5 py-4">
+            <div className="min-w-[200px] flex-1">
+              <div className="font-semibold">Test one member</div>
+              <div className="text-sm text-muted">{sm.mode === "off"
+                ? "Machine sync is off. Switch to 'Add paid members' in the Go-live checklist first."
+                : "Sends one paid member and their saved fingerprints to the machine, to see it work. Nobody is removed."}</div>
+            </div>
+            <Button size="sm" variant="line" className="min-h-[44px]" disabled={sm.mode === "off"} onClick={() => setTesting(true)}>Test one member</Button>
+          </div>
+        )}
+        {testing && <TestMember onClose={() => { setTesting(false); reload(); reloadFailed(); }} />}
 
         {waiting.map((d) => (
           <div key={d.id} className="flex flex-wrap items-center gap-4 rounded-[10px] bg-plate-yellow-soft px-5 py-4 text-[#6b5100]">
@@ -221,5 +257,76 @@ function MachineUsers({ onChange }: { onChange: () => void }) {
         onClose={() => setLinking(null)}
         onPick={(m) => { setLinking(null); call(linking, "link", { member_id: m.id }, `Matched: ID ${linking.pin} is ${m.name}.`); }} />}
     </Panel>
+  );
+}
+
+/** Changes the machine refused after its tries, each with a safe Retry (the server checks it's still right). */
+function Refused({ rows, onDone }: { rows: MachineCmd[] | null; onDone: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<number | null>(null);
+  async function retry(c: MachineCmd) {
+    setBusy(c.id);
+    try {
+      await api(`/api/devices/commands/${c.id}/retry`, { method: "POST" });
+      toast("Sending it again. The machine picks it up within a minute.");
+      onDone();
+    } catch (e) { toast((e as Error).message); onDone(); } finally { setBusy(null); }
+  }
+  return (
+    <Panel title="Changes the machine refused" pad={false}>
+      {!rows ? <div className="p-5"><Spinner rows={1} /></div> : !rows.length ? <Empty>Nothing stuck.</Empty> : rows.map((c) => (
+        <div key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold">
+              {c.what}{c.member && <> · <Link to={`/members/${c.member.id}`} className="text-ink">{c.member.name}</Link> ({c.member.code})</>}
+            </span>
+            <span className="block text-sm text-[#a51f30]">{c.meaning}. Tried {c.attempts} {c.attempts === 1 ? "time" : "times"}.</span>
+            <span className="block text-[13px] text-muted">{c.machine}, {fmtDate(c.at)} {fmtTime(c.at)}</span>
+          </span>
+          <Button size="sm" variant="line" className="min-h-[44px]" busy={busy === c.id} onClick={() => retry(c)}>Retry</Button>
+        </div>
+      ))}
+    </Panel>
+  );
+}
+
+/** Pick a paid member, send them to the machine, and watch the machine take it. */
+function TestMember({ onClose }: { onClose: () => void }) {
+  const [who, setWho] = useState<{ id: number; name: string } | null>(null);
+  const [state, setState] = useState<"sending" | "done" | "failed" | "slow">("sending");
+  const [why, setWhy] = useState("");
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearInterval(timer.current), []);
+
+  async function start(m: { id: number; name: string }) {
+    setWho(m); setState("sending"); setWhy("");
+    let ids: number[];
+    try {
+      ids = (await api<{ command_ids: number[] }>("/api/devices/test-member", { body: { member_id: m.id } })).command_ids;
+    } catch (e) { setState("failed"); setWhy((e as Error).message); return; }
+    const until = Date.now() + 120000;
+    timer.current = window.setInterval(async () => {
+      try {
+        const rows = await api<MachineCmd[]>(`/api/devices/commands?ids=${ids.join(",")}`);
+        const bad = rows.find((r) => r.status === "failed");
+        if (bad) { window.clearInterval(timer.current); setState("failed"); setWhy(bad.meaning); }
+        else if (rows.every((r) => r.status === "done")) { window.clearInterval(timer.current); setState("done"); }
+        else if (Date.now() > until) { window.clearInterval(timer.current); setState("slow"); }
+      } catch { /* no internet for a moment: keep waiting */ }
+    }, 5000);
+  }
+
+  if (!who) return <MemberPicker title="Test with which member?" sub="Pick someone who has paid" hideLeft onClose={onClose} onPick={(m) => start(m)} />;
+  return (
+    <Modal title={`Testing ${who.name}`} onClose={onClose}>
+      <p className="mb-4 text-[16px]">
+        {state === "sending" && <>Sending {who.name} to the machine… It checks every 10 seconds.</>}
+        {state === "done" && <strong className="text-[#14663b]">Done. Ask {who.name} to put a finger on the machine.</strong>}
+        {state === "failed" && <strong className="text-[#a51f30]">Didn't work: {why}</strong>}
+        {state === "slow" && <>The machine hasn't picked it up in 2 minutes. Check it's online above, then try again.</>}
+      </p>
+      {state === "sending" && <Spinner rows={1} />}
+      <Button size="lg" className="w-full" onClick={onClose}>{state === "sending" ? "Close (it keeps going)" : "Close"}</Button>
+    </Modal>
   );
 }

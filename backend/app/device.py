@@ -18,6 +18,7 @@ Members re-enrol never: fingerprints are kept in our DB and pushed back on renew
 People on the machine who aren't our members (staff, old members) are never deleted.
 """
 import json
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -26,9 +27,10 @@ from sqlalchemy import func, not_, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .models import Attendance, Device, DeviceCommand, DeviceUser, FingerTemplate, Member, Punch
+from .models import Attendance, Device, DeviceCommand, DeviceUser, FingerTemplate, IclockLog, Member, Punch
 from .services import get_gym, member_status, next_device_pin, now_utc
 
+log = logging.getLogger("app.device")
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=10)  # the Machine page and the Today warning use the same window
 RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine rebooted, network dropped)
@@ -37,6 +39,45 @@ RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine reboot
 PIN_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
 READ_COMMANDS = ["DATA QUERY USERINFO", "DATA QUERY FINGERTMP"]  # BIODATA is read if the machine sends it
 MODES = ("off", "add_only", "full")
+MAX_TRIES = 3  # a command the machine refuses or never confirms is sent at most this many times
+
+# What the machine's reply codes mean (ZKTeco PUSH protocol; see docs/MACHINE.md).
+RESULT_TEXT = {
+    -1: "The machine didn't accept the details",
+    -2: "The machine couldn't read the details",
+    -3: "The machine couldn't save it",
+    -9: "Fingerprint data was not accepted",
+    -10: "This person isn't on the machine",
+    -11: "Fingerprint data was not accepted",
+    -12: "Fingerprint data was not accepted",
+    -1001: "The machine is full",
+    -1002: "This machine doesn't support that",
+    -1003: "The machine was busy",
+    -1005: "The machine was busy",
+}
+NO_RETRY = {-1, -2, -9, -11, -12, -1001, -1002}  # sending the same thing again won't help
+APP_TEXT = {  # failures the app recorded itself
+    "no_reply": "The machine never answered",
+    "not_safe": "Not sent: removing them is no longer safe",
+    "replaced": "Replaced by a newer change",
+    "payment_undone": "Payment was undone",
+    "not_needed": "No longer needed",
+}
+APP_CANCELLED = ("replaced", "payment_undone", "not_safe", "not_needed")
+
+
+def _code(c: DeviceCommand) -> int | None:
+    rc = c.return_code or ""
+    return int(rc) if rc.lstrip("-").isdigit() else None
+
+
+def result_text(code: str | None) -> str:
+    if code is None:
+        return ""
+    if code in APP_TEXT:
+        return APP_TEXT[code]
+    n = int(code) if code.lstrip("-").isdigit() else None
+    return RESULT_TEXT.get(n, f"Machine error {code}") if n is not None else f"Machine error {code}"
 
 
 def _member_by_pin(db: Session, pin: str) -> Member | None:
@@ -259,6 +300,15 @@ def handshake_text(d: Device) -> str:
     ]) + "\n"
 
 
+def decode_body(raw: bytes) -> str:
+    for enc in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("utf-8", errors="replace")
+
+
 def _kv(body: str) -> dict[str, str]:
     out = {}
     for part in body.split("\t"):
@@ -269,8 +319,10 @@ def _kv(body: str) -> dict[str, str]:
 
 
 def handle_attlog(db: Session, d: Device, text: str) -> int:
+    """Punches. A machine re-sends a batch it isn't sure we got, so a punch we already hold is skipped."""
     n = 0
     seen: set[tuple[int, object]] = set()
+    batch: set[tuple[str, datetime]] = set()
     for line in text.splitlines():
         parts = line.strip().split("\t")
         if len(parts) < 2 or not parts[0]:
@@ -282,6 +334,10 @@ def handle_attlog(db: Session, d: Device, text: str) -> int:
         except ValueError:
             continue
         at, day = local.astimezone(timezone.utc), local.date()
+        if (pin, at) in batch or db.scalar(select(Punch.id).where(
+                Punch.device_id == d.id, Punch.pin == pin[:20], Punch.punched_at == at).limit(1)):
+            continue
+        batch.add((pin, at))
         n += 1
         member = _member_by_pin(db, pin)
         if member is None:
@@ -457,6 +513,60 @@ def unlink_device_user(db: Session, du: DeviceUser) -> Member | None:
     return m
 
 
+def _cmd_pin(c: DeviceCommand) -> str | None:
+    m = re.search(r"\b(?:PIN|Pin)=([^\t\s]*)", c.command)
+    return m.group(1) if m else None
+
+
+def still_wanted(db: Session, c: DeviceCommand) -> tuple[bool, str]:
+    """Is sending this command (again) still right? Rule 3 is checked again here, just before anything that
+    removes a person goes to the machine, whatever queued it."""
+    if c.command.startswith("DATA QUERY"):
+        return True, ""
+    mode = sync_mode(db)
+    member = db.get(Member, c.member_id) if c.member_id is not None else None
+    if member is None:
+        return False, "it isn't for a member"
+    if mode == "off":
+        return False, "machine sync is off"
+    if not member.device_pin or _cmd_pin(c) != member.device_pin:
+        return False, "their machine ID has changed"
+    holder = _holder(db, db.get(Device, c.device_id), member.device_pin)
+    if holder is not None and holder.member_id != member.id:
+        return False, "that machine ID belongs to someone else on the machine"
+    d = db.get(Device, c.device_id)
+    if d is None or not d.is_active:
+        return False, "the machine was removed"
+    if c.command.startswith("DATA DELETE"):
+        if mode != "full":
+            return False, "the app only adds people right now"
+        if should_have_access(member):
+            return False, "their plan is paid again"
+        if not member.templates:
+            return False, "there is no fingerprint backup"
+        if machine_privilege(db, member) > 0:
+            return False, "they are an admin on the machine"
+        return True, ""
+    if not should_have_access(member):
+        return False, "their plan isn't paid"
+    return True, ""
+
+
+def _give_up_or_retry(db: Session, c: DeviceCommand, code: str) -> None:
+    """A command failed or was never confirmed: send it again later, or stop and show it to the owner."""
+    n = int(code) if code.lstrip("-").isdigit() else None
+    ok, why = still_wanted(db, c)
+    if not ok:  # things changed since it was queued (renewed, plan ended, mode changed): don't send it again
+        c.status, c.return_code = "failed", "not_safe" if c.command.startswith("DATA DELETE") else "not_needed"
+    elif ok and c.attempts < MAX_TRIES and n not in NO_RETRY:
+        c.status, c.return_code = "pending", code
+    else:
+        c.status, c.return_code = "failed", code
+        if c.member_id is not None:
+            log.warning("Machine command %s for member %s failed after %s tries: %s",
+                        c.id, c.member_id, c.attempts, result_text(code))
+
+
 def _requeue_unconfirmed(db: Session, d: Device) -> None:
     """A command the machine took but never confirmed goes out again, unless a newer command for the
     same member has replaced it (re-sending an old "add" after a newer "remove" would let them back in)."""
@@ -467,9 +577,10 @@ def _requeue_unconfirmed(db: Session, d: Device) -> None:
         newer = c.member_id is not None and db.scalar(select(DeviceCommand.id).where(
             DeviceCommand.device_id == d.id, DeviceCommand.member_id == c.member_id,
             DeviceCommand.id > c.id).limit(1))
-        c.status = "failed" if newer else "pending"
         if newer:
-            c.return_code = "replaced"
+            c.status, c.return_code = "failed", "replaced"
+        else:
+            _give_up_or_retry(db, c, "no_reply")
 
 
 def next_commands(db: Session, d: Device, limit: int = 20) -> str:
@@ -486,11 +597,19 @@ def next_commands(db: Session, d: Device, limit: int = 20) -> str:
         q = q.where(DeviceCommand.command.like("DATA QUERY%"))
     elif mode == "add_only":
         q = q.where(not_(DeviceCommand.command.like("DATA DELETE%")))
-    cmds = list(db.scalars(q.order_by(DeviceCommand.id).limit(limit)))
+    cmds = []
+    for c in db.scalars(q.order_by(DeviceCommand.id).limit(limit)):
+        if c.command.startswith("DATA DELETE"):
+            ok, why = still_wanted(db, c)
+            if not ok:  # never sent: Rule 3, checked again at the last moment
+                c.status, c.return_code = "failed", "not_safe"
+                log.warning("Did not send machine command %s: %s", c.id, why)
+                continue
+        cmds.append(c)
     if not cmds:
         return "OK"
     for c in cmds:
-        c.status, c.sent_at = "sent", now_utc()
+        c.status, c.sent_at, c.attempts = "sent", now_utc(), (c.attempts or 0) + 1
     return "".join(f"C:{c.id}:{c.command}\n" for c in cmds)
 
 
@@ -504,8 +623,15 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
         if c is None or c.device_id != d.id:
             continue
         code = fields.get("Return", "")[:20]
-        c.return_code = code
-        c.status = "done" if code.lstrip("-").isdigit() and int(code) >= 0 else "failed"
+        n_code = int(code) if code.lstrip("-").isdigit() else None
+        gone = n_code == -10 and c.command.startswith("DATA DELETE")  # already off the machine
+        if (n_code is not None and n_code >= 0) or gone:
+            c.status, c.return_code = "done", code  # even late: the machine has it, so record the truth
+        elif c.status in ("sent", "pending"):
+            _give_up_or_retry(db, c, code or "no_reply")
+            continue
+        else:
+            continue  # a late failure for something already settled changes nothing
         if c.status == "done" and c.command == "DATA QUERY USERINFO":
             db.flush()
             push_all_members(db, d)  # read finished: now it's safe to add who is missing
@@ -528,3 +654,36 @@ def device_summary(db: Session, d: Device) -> dict:
             "users_on_machine": len(users), "with_fingerprint": sum(u.has_fingerprint for u in users),
             "linked": sum(u.member_id is not None for u in users),
             "unlinked": sum(u.member_id is None and not u.ignored for u in users)}
+
+
+# ---------------- what the owner sees about commands ----------------
+
+def command_what(command: str) -> str:
+    if command.startswith("DATA DELETE"):
+        return "Remove from machine"
+    if command.startswith("DATA UPDATE USERINFO"):
+        return "Add to machine"
+    if command.startswith("DATA UPDATE"):
+        return "Save fingerprint"
+    if command.startswith("DATA QUERY"):
+        return "Read users"
+    return "Machine command"
+
+
+# ---------------- the raw debug log (ICLOCK_DEBUG) ----------------
+
+LOG_DAYS = 7
+_TEMPLATE = re.compile(r"\b(TMP|Tmp|Template)=([^\t\r\n]{33,})")
+
+
+def _redact(text: str) -> str:
+    """Fingerprints are never written to the debug log, only their length."""
+    return _TEMPLATE.sub(lambda m: f"{m.group(1)}=<{len(m.group(2))} chars>", text)
+
+
+def debug_log(db: Session, d: Device, method: str, path: str, query: str, body: str, reply: str) -> None:
+    if not settings.iclock_debug or d.id is None:  # only machines we keep a row for (not made-up serials)
+        return
+    db.query(IclockLog).filter(IclockLog.at < now_utc() - timedelta(days=LOG_DAYS)).delete(synchronize_session=False)
+    db.add(IclockLog(serial=d.serial, method=method, path=path[:40], query=query[:400],
+                     body=_redact(body)[:65536], reply=_redact(reply)[:4096]))
