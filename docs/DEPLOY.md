@@ -188,6 +188,8 @@ It prints a public key (`age1...`). Keep `gym-backup-key.txt` offline (a passwor
 Without it the backups can't be opened, and it is never stored on GitHub.
 
 GitHub secrets: `DATABASE_URL_DIRECT` (`svfitness`, session pooler) and `BACKUP_AGE_RECIPIENT` (the `age1...` key).
+Like the hourly check, it only runs once the variable `APP_URL` is set (section 7). Then run it once by hand:
+Actions → "daily backup" → **Run workflow**.
 
 Every day at 02:00 IST, `.github/workflows/backup.yml` dumps the database, compresses and encrypts it, and keeps
 it as a workflow artifact for 30 days (Actions → "daily backup" → a run → Artifacts). Moving the copies to

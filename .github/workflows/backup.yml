@@ -11,6 +11,7 @@ permissions:
 jobs:
   backup:
     runs-on: ubuntu-24.04
+    if: ${{ vars.APP_URL != '' }}   # starts once the app is set up (same variable as the hourly check)
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
