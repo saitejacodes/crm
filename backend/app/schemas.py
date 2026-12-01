@@ -193,6 +193,7 @@ class MembershipOut(BaseModel):
     discount_note: str | None
     status: str
     created_at: datetime | None
+    source: str = "app"  # app | import | adjustment
 
 
 class MemberOut(BaseModel):

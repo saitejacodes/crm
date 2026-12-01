@@ -13,11 +13,12 @@ export default function Attendance() {
   const canEdit = user?.role !== "trainer";
   const [day, setDay] = useState(todayISO());
   const { data: log, reload } = useApi<Att[]>(`/api/attendance?day=${day}`);
+  const { data: gym } = useApi<{ member_app?: boolean }>("/api/public/gym");
   const isToday = day === todayISO();
 
   return (
     <div>
-      <PageTitle actions={canEdit && <Link to="/kiosk" className="inline-flex min-h-[40px] items-center rounded-md border border-[#cfd3ce] bg-white px-4 font-semibold text-ink hover:border-ink hover:text-ink">Entrance QR screen</Link>}>
+      <PageTitle actions={canEdit && gym?.member_app && <Link to="/kiosk" className="inline-flex min-h-[40px] items-center rounded-md border border-[#cfd3ce] bg-white px-4 font-semibold text-ink hover:border-ink hover:text-ink">Entrance QR screen</Link>}>
         Check in
       </PageTitle>
       <div className="flex flex-wrap items-start gap-6">

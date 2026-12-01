@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..auth import STAFF, STAFF_TRAINER, hash_password, require
 from ..db import get_db
 from ..models import (
-    Attendance, DeviceCommand, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
+    Attendance, AuditLog, DeviceCommand, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
     WorkoutPlan,
 )
 from ..schemas import (
@@ -20,7 +20,7 @@ from ..device import cancel_member_commands, sync_member
 from ..pricing import apply_quote, manual_quote, quote
 from ..serializers import admission_out, attendance_out, member_out, membership_out, payment_out
 from ..services import (
-    add_member, audit, get_gym, mark_verified, member_status, next_device_pin, now_utc, require_found, to_local,
+    add_member, audit, fingerprint_member_ids, get_gym, local_day_bounds, mark_verified, member_status, next_device_pin, now_utc, require_found, to_local,
     today_local,
 )
 
@@ -110,7 +110,8 @@ def list_members(
         stmt = stmt.where(or_(User.name.ilike(like), User.phone.ilike(like), Member.code.ilike(like),
                               Member.device_pin == q.strip()))
     alert = get_gym(db).expiry_alert_days
-    out = [member_out(m, alert) for m in db.scalars(stmt).unique()]
+    fp = fingerprint_member_ids(db)
+    out = [member_out(m, alert, m.id in fp) for m in db.scalars(stmt).unique()]
     if status == "inactive":
         return [m for m in out if not m.is_active]
     if status:
@@ -199,6 +200,52 @@ def member_memberships(member_id: int, user: User = Depends(require(*STAFF_TRAIN
 def member_payments(member_id: int, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     rows = db.scalars(select(Payment).where(Payment.member_id == member_id).order_by(Payment.id.desc()))
     return [payment_out(p) for p in rows]
+
+
+TIMELINE_ACTIONS = ("end_date_change", "member_left", "member_back", "machine_id_change", "member_merge",
+                    "member_update", "import_update")
+
+
+@router.get("/{member_id}/timeline")
+def member_timeline(member_id: int, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    """One history, newest first: payments (undone ones too), the register entry, date changes, left/back,
+    machine ID changes, merges, visits per month and the day they joined. At most 100 items."""
+    m = require_found(db.get(Member, member_id), "Member")
+    names = {u.id: u.name for u in db.scalars(select(User).where(User.role.in_(("owner", "staff"))))}
+    items: list[tuple[datetime, dict]] = []
+
+    def end_of_day(d: date) -> datetime:  # a plain date sorts as the end of that gym day
+        return local_day_bounds(d)[1] - timedelta(microseconds=1)
+
+    pays = db.scalars(select(Payment).options(selectinload(Payment.membership).selectinload(Membership.plan),
+                                              selectinload(Payment.member).selectinload(Member.user))
+                      .where(Payment.member_id == m.id))
+    for p in pays:
+        at = p.verified_at or p.created_at
+        items.append((at, {"at": at, "kind": "payment", "payment": payment_out(p).model_dump(mode="json")}))
+    for ms in m.memberships:
+        if ms.source == "import":
+            at = m.imported_at or ms.created_at
+            items.append((at, {"at": at, "kind": "register", "paid_till": ms.end_date, "plan": ms.plan.name}))
+    for r in db.scalars(select(AuditLog).where(AuditLog.entity == "member", AuditLog.entity_id == m.id,
+                                               AuditLog.action.in_(TIMELINE_ACTIONS))):
+        items.append((r.at, {"at": r.at, "kind": "change", "action": r.action, "before": r.before,
+                             "after": r.after, "reason": r.reason, "who": names.get(r.user_id, "System")}))
+    t = today_local()
+    idx = t.year * 12 + t.month - 1 - 11  # the first day of the month 11 months ago: 12 months in all
+    since = date(idx // 12, idx % 12 + 1, 1)
+    visits: dict[str, int] = {}
+    for (d,) in db.execute(select(Attendance.day).where(Attendance.member_id == m.id, Attendance.day >= since)):
+        visits[d.isoformat()[:7]] = visits.get(d.isoformat()[:7], 0) + 1
+    for month, n in visits.items():
+        y, mo = map(int, month.split("-"))
+        last = date(y + mo // 12, mo % 12 + 1, 1) - timedelta(days=1)
+        at = end_of_day(min(last, t))
+        items.append((at, {"at": at, "kind": "visits", "month": month, "count": n}))
+    joined = local_day_bounds(m.joined_on)[0]  # the start of that day, so that day's payment shows above it
+    items.append((joined, {"at": joined, "kind": "joined", "on": m.joined_on, "source": m.source or "desk"}))
+    items.sort(key=lambda x: x[0], reverse=True)
+    return [i for _, i in items[:100]]
 
 
 @router.post("/{member_id}/payments", response_model=PaymentOut, status_code=201)

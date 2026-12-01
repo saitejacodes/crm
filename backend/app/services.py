@@ -223,6 +223,12 @@ def period_start(plan, end: date) -> date:
     return guess  # an end date no month plan can produce (like 30 Mar): the nearest start
 
 
+def fingerprint_member_ids(db: Session) -> set[int]:
+    """Members with a saved fingerprint, in one query (lists must not look it up member by member)."""
+    from .models import FingerTemplate
+    return set(db.scalars(select(FingerTemplate.member_id).distinct()))
+
+
 def audit(db: Session, user, action: str, entity: str, entity_id: int | None = None,
           before: dict | None = None, after: dict | None = None, reason: str | None = None) -> None:
     """Record who changed what and why. The caller commits."""

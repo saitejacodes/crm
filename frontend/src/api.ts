@@ -15,13 +15,27 @@ export interface Plan { id: number; name: string; duration_days: number; duratio
 /** "1 month", "3 months", "15 days": month plans run 15 Jan to 14 Feb. */
 export const planLength = (p: { duration_days: number; duration_months?: number | null }) =>
   p.duration_months ? `${p.duration_months} month${p.duration_months > 1 ? "s" : ""}` : `${p.duration_days} days`;
-export interface Membership { id: number; plan_id: number; plan_name: string; start_date: string | null; end_date: string | null; amount: number; list_price: number | null; discount: number; discount_note: string | null; status: string; created_at: string | null }
+export interface Membership { id: number; plan_id: number; plan_name: string; start_date: string | null; end_date: string | null; amount: number; list_price: number | null; discount: number; discount_note: string | null; status: string; created_at: string | null; source?: "app" | "import" | "adjustment" }
 export interface Payment {
   id: number; member_id: number; member_name: string; member_code: string; amount: number; method: string;
   utr: string | null; status: "pending" | "verified" | "rejected" | "void"; note: string | null; receipt_no: string | null;
   plan_name: string | null; list_price: number | null; discount: number; discount_note: string | null;
   created_at: string | null; verified_at: string | null; source: "desk" | "join" | "member_upi";
   period_start: string | null; period_end: string | null; can_void: boolean; void_reason: string | null; voided_at: string | null;
+}
+/** One line of a member's history, newest first (GET /api/members/:id/timeline). */
+export type TimelineItem = { at: string } & (
+  | { kind: "payment"; payment: Payment }
+  | { kind: "register"; paid_till: string; plan: string }
+  | { kind: "change"; action: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; reason: string | null; who: string }
+  | { kind: "visits"; month: string; count: number }
+  | { kind: "joined"; on: string; source: Member["source"] }
+);
+/** One row of the change history (owner only). */
+export interface AuditEntry {
+  id: number; at: string; who: string; action: string; entity: string; entity_id: number | null;
+  member: { id: number; code: string; name: string } | null; reason: string | null;
+  before: Record<string, unknown> | null; after: Record<string, unknown> | null;
 }
 export interface PaymentSummary { total: number; upi: number; cash: number; discounts: number; count: number; cash_today: number }
 export interface Receipt {

@@ -53,7 +53,7 @@ export default function Offers() {
     <div>
       <PageTitle actions={<Button onClick={() => setEdit({ id: null, d: blank() })}>Create offer</Button>}>Offers</PageTitle>
       <p className="mb-5 max-w-[68ch] text-muted">
-        Offers apply on their dates by themselves, in the member app and at the desk. Give an offer a code if only people who know the code should get it. Only you can create or change offers.
+        Offers apply on their dates by themselves, at the desk and on the join form. Give an offer a code if only people who know the code should get it. Only you can create or change offers.
       </p>
 
       <div className="mb-7 flex flex-wrap gap-2">

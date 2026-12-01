@@ -12,7 +12,8 @@ def user_out(u: User, check_password: bool = False) -> UserOut:
     )
 
 
-def member_out(m: Member, alert_days: int = 7) -> MemberOut:
+def member_out(m: Member, alert_days: int = 7, has_fp: bool | None = None) -> MemberOut:
+    """`has_fp`: pass it for lists (from fingerprint_member_ids) so each member doesn't cost a query."""
     st = member_status(m, alert_days)
     return MemberOut(
         id=m.id, user_id=m.user_id, code=m.code, name=m.user.name, phone=m.user.phone,
@@ -21,7 +22,7 @@ def member_out(m: Member, alert_days: int = 7) -> MemberOut:
         trainer_name=m.trainer.name if m.trainer else None, notes=m.notes,
         is_active=m.user.is_active, device_enabled=m.device_enabled,
         device_pin=m.device_pin, source=m.source or "desk",
-        has_fingerprint=bool(m.templates), admission_done=m.terms_accepted_at is not None, **st,
+        has_fingerprint=bool(m.templates) if has_fp is None else has_fp, admission_done=m.terms_accepted_at is not None, **st,
     )
 
 
@@ -42,6 +43,7 @@ def membership_out(ms: Membership) -> MembershipOut:
         id=ms.id, plan_id=ms.plan_id, plan_name=ms.plan.name, start_date=ms.start_date,
         end_date=ms.end_date, amount=ms.amount, list_price=ms.list_price, discount=ms.discount or 0,
         discount_note=ms.discount_note, status=ms.status, created_at=ms.created_at,
+        source=ms.source or "app",
     )
 
 

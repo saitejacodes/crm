@@ -1,14 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, fmtDate, inr, todayISO, whatsappLink, type Admission, type Attendance, type Member, type Membership, type Payment, type User, type Workout } from "../api";
+import { api, fmtDate, fmtTime, inr, todayISO, type Admission, type Attendance, type Member, type Membership, type Payment, type TimelineItem, type User, type Workout } from "../api";
 import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
 import MemberPicker from "../components/MemberPicker";
+import RemindButton from "../components/RemindButton";
 import RenewModal from "../components/RenewModal";
 import { useSharedPhone } from "../components/SharedPhone";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Panel, PlateGauge, Spinner, StatusPill, useDocTitle, useToast } from "../ui";
-import { reminderText } from "./Dashboard";
 
 export default function MemberDetail() {
   const { id } = useParams();
@@ -19,11 +19,11 @@ export default function MemberDetail() {
   const [tool, setTool] = useState<null | "end" | "left" | "back" | "merge-pick" | Member>(null);
   const { data: m, error, reload } = useApi<Member>(`/api/members/${id}`);
   const { data: memberships, reload: reloadMs } = useApi<Membership[]>(`/api/members/${id}/memberships`);
-  const { data: payments, reload: reloadPay } = useApi<Payment[]>(staff ? `/api/members/${id}/payments` : null);
+  const { data: history, error: histErr, reload: reloadPay } = useApi<TimelineItem[]>(staff ? `/api/members/${id}/timeline` : null);
   const { data: visits, reload: reloadVisits } = useApi<Attendance[]>(`/api/members/${id}/attendance`);
   const { data: workout } = useApi<Workout>(`/api/members/${id}/workout`);
   const { data: admission } = useApi<Admission>(`/api/members/${id}/admission`);
-  const { data: gym } = useApi<{ gym_name: string }>("/api/public/gym");
+  const { data: gym } = useApi<{ gym_name: string; member_app?: boolean }>("/api/public/gym");
   const [renew, setRenew] = useState(false);
   const [undo, setUndo] = useState<Payment | null>(null);
   const [editing, setEditing] = useState(false);
@@ -60,12 +60,20 @@ export default function MemberDetail() {
             <div className="text-sm text-muted">{m.code}, member since {fmtDate(m.joined_on)}</div>
           </div>
           {m.is_active ? <StatusPill m={m} /> : <span className="text-sm font-semibold text-[#a51f30]">Left the gym</span>}
+          <div className="space-y-0.5 text-sm">
+            <div>{m.end_date ? <>Paid till <strong>{fmtDate(m.end_date)}</strong>{m.plan ? ` · ${m.plan}` : ""}</> : "No plan yet"}</div>
+            <div className="text-muted">{m.device_pin ? `Machine ID ${m.device_pin}` : "No machine ID yet"} · {m.has_fingerprint ? "Fingerprint saved ✓" : "Fingerprint not saved yet"}</div>
+          </div>
           <div className="flex w-full flex-col gap-2">
-            {staff && <Button onClick={() => setRenew(true)}>Renew or add plan</Button>}
-            {staff && <Button variant="line" onClick={checkIn} disabled={inToday}>{inToday ? "Checked in today" : "Check in now"}</Button>}
-            {gym && <a className="inline-flex min-h-[40px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-4 font-semibold text-ink hover:border-ink hover:text-ink"
-              href={whatsappLink(m.phone, m.status === "active" ? `Hi ${m.name.split(" ")[0]}, ` : reminderText(m, gym.gym_name))} target="_blank" rel="noopener">Message on WhatsApp</a>}
-            {staff && <Button variant="ghost" onClick={() => setEditing(true)}>Edit details</Button>}
+            {staff && <Button onClick={() => setRenew(true)}>Renew</Button>}
+            <div className="grid grid-cols-2 gap-2">
+              {gym && (m.status === "expiring" || m.status === "expired")
+                ? <RemindButton m={m} gym={gym.gym_name} label="Remind on WhatsApp" className="col-span-2" />
+                : gym && <RemindButton m={{ ...m, status: "active" }} gym={gym.gym_name} label="WhatsApp" />}
+              <a href={`tel:${m.phone}`} className={`inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-3.5 text-sm font-semibold text-ink hover:border-ink hover:text-ink ${m.status === "expiring" || m.status === "expired" ? "col-span-2" : ""}`}>Call</a>
+            </div>
+            {staff && <Button variant="line" className="min-h-[44px]" onClick={checkIn} disabled={inToday}>{inToday ? "Checked in today" : "Check in now"}</Button>}
+            {staff && <Button variant="ghost" className="min-h-[44px]" onClick={() => setEditing(true)}>Edit details</Button>}
           </div>
           {owner && (
             <div className="flex w-full flex-wrap justify-center gap-x-4 gap-y-1 border-t border-[#eceeea] pt-3 text-sm">
@@ -82,9 +90,8 @@ export default function MemberDetail() {
             <dl className="grid grid-cols-[repeat(auto-fit,minmax(180px,1fr))] gap-x-6 gap-y-3.5">
               {[
                 ["Phone", m.phone], ["Current plan", planLabel], ["Paid till", m.end_date ? fmtDate(m.end_date) : "—"],
-                ["Trainer", m.trainer_name ?? "Not assigned"], ["Visits this month", `${monthVisits}${inToday ? ", in today" : ""}`],
+                ...(m.trainer_name ? [["Trainer", m.trainer_name]] : []), ["Visits this month", `${monthVisits}${inToday ? ", in today" : ""}`],
                 ["Emergency contact", m.emergency_contact || "Not added"],
-                ["Fingerprint machine", `${m.device_pin ? `Machine ID ${m.device_pin}` : "Machine ID not given yet"}, ${m.has_fingerprint ? "fingerprint saved" : "fingerprint not enrolled yet"}`],
               ].map(([k, v]) => (
                 <div key={k}><dt className="text-[13px] text-muted">{k}</dt><dd>{v}</dd></div>
               ))}
@@ -92,38 +99,29 @@ export default function MemberDetail() {
             {m.notes && <p className="mt-4 rounded-md bg-chalk px-3 py-2 text-sm">{m.notes}</p>}
           </Panel>
 
-          <Panel title="Admission form">
-            {admission ? <AdmissionCard a={admission} /> : <Spinner />}
-          </Panel>
-
           {staff && (
-            <Panel title="Payments" pad={false}>
-              {!payments?.length ? <p className="px-6 py-5 text-muted">No payments yet.</p> : payments.map((p) => (
-                <div key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#eceeea] px-6 py-3 last:border-b-0">
-                  <div className="min-w-[200px] flex-1">
-                    <div className="font-semibold">{p.plan_name} plan</div>
-                    <div className="text-[13px] text-muted">
-                      {fmtDate(p.verified_at ?? p.created_at)}, {p.method === "upi" ? "UPI" : "Cash"}
-                      {p.period_start && `, ${fmtDate(p.period_start, true)} to ${fmtDate(p.period_end)}`}
-                      {p.status === "pending" && ", waiting to be confirmed"}{p.status === "rejected" && `, not received`}
-                      {p.discount > 0 && `, ${p.discount_note} saved ${inr(p.discount)}`}
-                    </div>
-                    {p.status === "void" && <div className="text-[13px] font-semibold text-[#a51f30]">Recorded by mistake: {p.void_reason}</div>}
-                  </div>
-                  {p.receipt_no && <Link to={`/receipts/${p.receipt_no}`} className="inline-flex min-h-[44px] items-center text-[13px] font-semibold">Receipt</Link>}
-                  <span className={`h-display tabular text-[22px] font-semibold ${p.status === "void" ? "text-muted line-through" : ""}`}>{inr(p.amount)}</span>
-                  {owner && p.can_void && (
-                    <button onClick={() => setUndo(p)} className="min-h-[44px] w-full text-left text-[13px] font-semibold text-[#a51f30] sm:w-auto">Recorded by mistake?</button>
-                  )}
-                </div>
-              ))}
+            <Panel title="History" pad={false}>
+              {!history ? <div className="p-5"><Spinner error={histErr} retry={reloadPay} rows={2} /></div>
+                : !history.length ? <p className="px-6 py-5 text-muted">Nothing yet.</p>
+                : history.map((h, i) => <HistoryRow key={i} h={h} owner={owner} onUndo={setUndo} />)}
             </Panel>
           )}
 
-          <Panel title="Workout and diet plan" aside={<Link to={`/workouts?member=${m.id}`}>Edit plan</Link>}>
-            <p className="whitespace-pre-line leading-relaxed text-[#1f4255]">{workout?.workout || "No plan yet."}</p>
-            {workout?.diet && <p className="mt-3 whitespace-pre-line text-sm text-muted">Diet: {workout.diet}</p>}
-          </Panel>
+          <details className="group rounded-[10px] border border-line bg-white">
+            <summary className="flex min-h-[56px] cursor-pointer list-none items-center justify-between px-5">
+              <span className="h-display text-[22px] font-semibold">Admission form</span>
+              <span className="text-sm font-semibold text-plate-blue group-open:hidden">Show</span>
+              <span className="hidden text-sm font-semibold text-plate-blue group-open:inline">Hide</span>
+            </summary>
+            <div className="border-t border-[#eceeea] p-5">{admission ? <AdmissionCard a={admission} /> : <Spinner />}</div>
+          </details>
+
+          {gym?.member_app && (
+            <Panel title="Workout and diet plan" aside={<Link to={`/workouts?member=${m.id}`}>Edit plan</Link>}>
+              <p className="whitespace-pre-line leading-relaxed text-[#1f4255]">{workout?.workout || "No plan yet."}</p>
+              {workout?.diet && <p className="mt-3 whitespace-pre-line text-sm text-muted">Diet: {workout.diet}</p>}
+            </Panel>
+          )}
         </div>
       </div>
 
@@ -138,6 +136,63 @@ export default function MemberDetail() {
         onClose={() => setTool(null)} onPick={(o) => setTool(o)} />}
       {tool && typeof tool === "object" && <MergeModal m={m} other={tool} onClose={() => setTool(null)} onDone={afterTool} />}
       {editing && <EditMember m={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); toast("Details saved."); }} />}
+    </div>
+  );
+}
+
+const JOINED: Record<string, string> = { qr_join: "from the QR form", desk: "added at the desk", import: "brought in from the register" };
+const when = (at: string) => `${fmtDate(at)}, ${fmtTime(at)}`;
+const day = (v: unknown) => (typeof v === "string" && v ? fmtDate(v) : "—");
+
+/** One line of a member's history: what happened, in words. */
+function HistoryRow({ h, owner, onUndo }: { h: TimelineItem; owner: boolean; onUndo: (p: Payment) => void }) {
+  let title = "", sub = "", extra: ReactNode = null;
+  if (h.kind === "payment") {
+    const p = h.payment, voided = p.status === "void";
+    title = `Paid ${inr(p.amount)}${p.plan_name ? ` · ${p.plan_name}` : ""}`;
+    sub = `${when(p.verified_at ?? p.created_at!)} · ${p.method === "upi" ? "UPI" : "Cash"}${p.period_start ? ` · ${fmtDate(p.period_start, true)} to ${fmtDate(p.period_end)}` : ""}`
+      + (p.status === "pending" ? " · Waiting to be confirmed" : p.status === "rejected" ? " · Not received" : "")
+      + (p.discount > 0 ? ` · ${p.discount_note}, ${inr(p.discount)} off` : "");
+    extra = (
+      <>
+        {voided && <div className="text-[13px] font-semibold text-[#a51f30]">Recorded by mistake: {p.void_reason}</div>}
+        <div className="flex flex-wrap gap-x-4">
+          {p.receipt_no && <Link to={`/receipts/${p.receipt_no}`} className="inline-flex min-h-[44px] items-center text-[13px] font-semibold">Receipt {p.receipt_no}</Link>}
+          {owner && p.can_void && <button onClick={() => onUndo(p)} className="min-h-[44px] text-[13px] font-semibold text-[#a51f30]">Recorded by mistake?</button>}
+        </div>
+      </>
+    );
+    return (
+      <div className="border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+        <div className={`font-semibold ${voided ? "text-muted line-through" : ""}`}>{title}</div>
+        <div className="text-[13px] text-muted">{sub}</div>
+        {extra}
+      </div>
+    );
+  }
+  if (h.kind === "register") { title = "Brought in from the register"; sub = `${when(h.at)} · paid till ${fmtDate(h.paid_till)}`; }
+  if (h.kind === "visits") {
+    const [y, mo] = h.month.split("-").map(Number);
+    title = `Came ${h.count} time${h.count === 1 ? "" : "s"} in ${new Date(Date.UTC(y, mo - 1, 1)).toLocaleDateString("en-IN", { month: "short", year: "numeric", timeZone: "UTC" })}`;
+  }
+  if (h.kind === "joined") { title = `Joined · ${JOINED[h.source] ?? "added at the desk"}`; sub = fmtDate(h.on); }
+  if (h.kind === "change") {
+    const b = h.before ?? {}, a = h.after ?? {};
+    title = h.action === "end_date_change" ? `Paid-till date changed from ${day(b.paid_till)} to ${day(a.paid_till)}`
+      : h.action === "member_left" ? "Marked as left"
+      : h.action === "member_back" ? "Brought back"
+      : h.action === "machine_id_change" ? `New machine ID ${a.pin ?? "—"} (was ${b.pin ?? "—"})`
+      : h.action === "member_merge" ? `Merged with ${String(a.switched_off ?? "another record")}`
+      : h.action === "member_update" ? (a.is_active ? "Switched on" : "Switched off")
+      : h.action === "import_update" ? "Updated from the register" : "Changed";
+    sub = `${when(h.at)} · ${h.who}`;
+    if (h.reason) extra = <div className="text-[13px]">Why: {h.reason}</div>;
+  }
+  return (
+    <div className="border-b border-[#eceeea] px-5 py-3 last:border-b-0">
+      <div className="font-semibold">{title}</div>
+      {sub && <div className="text-[13px] text-muted">{sub}</div>}
+      {extra}
     </div>
   );
 }

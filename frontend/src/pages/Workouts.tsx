@@ -27,7 +27,7 @@ export default function Workouts() {
     setBusy(true);
     try {
       await api(`/api/members/${selId}/workout`, { method: "PUT", body: draft });
-      toast(`Plan saved for ${sel?.name}. They see it in their app now.`);
+      toast(`Plan saved for ${sel?.name}.`);
     } catch (e) { toast((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -71,7 +71,7 @@ export default function Workouts() {
               </Field>
               <div className="flex flex-wrap items-center gap-3">
                 <Button onClick={save} busy={busy}>Save plan</Button>
-                <span className="text-sm text-muted">The member sees it in their app right away.</span>
+                <span className="text-sm text-muted">Saved on their member page.</span>
               </div>
             </div>
           )}

@@ -34,7 +34,7 @@ export default function Settings() {
               <Field label="Remind members this many days before expiry"><input className="input" value={f.expiry_alert_days} onChange={set("expiry_alert_days")} inputMode="numeric" /></Field>
             </div>
             <Field label="Address"><input className="input" value={f.address} onChange={set("address")} /></Field>
-            <Field label="Timings" hint="Shown to members on the sign-in page and in their app."><input className="input" value={f.timings} onChange={set("timings")} /></Field>
+            <Field label="Timings" hint="Shown on the sign-in page."><input className="input" value={f.timings} onChange={set("timings")} /></Field>
             <Field label="UPI ID that receives payments" hint="From GPay, PhonePe, Paytm or your bank's business app, e.g. yourgym@okaxis.">
               <input className="input" value={f.upi_id} onChange={set("upi_id")} placeholder="yourgym@okaxis" />
             </Field>

@@ -1,16 +1,19 @@
 from datetime import date, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from ..auth import STAFF, current_user, require
 from ..config import settings
 from ..db import get_db
-from ..models import Attendance, Device, JoinRequest, Member, Membership, Offer, Payment, Punch, TermsVersion, User
+from ..device import ONLINE_WITHIN
+from ..models import Attendance, AuditLog, Device, JoinRequest, Member, Membership, Offer, Payment, Punch, TermsVersion, User
 from ..schemas import GymSettingsIn, GymSettingsOut, TermsIn
 from ..serializers import member_out
-from ..services import audit, current_terms, get_gym, local_day_bounds, today_local
+from ..services import (
+    audit, current_terms, fingerprint_member_ids, get_gym, local_day_bounds, now_utc, to_local, today_local,
+)
 
 router = APIRouter(prefix="/api", tags=["dashboard & settings"])
 
@@ -21,85 +24,96 @@ def _month_start(d: date, back: int = 0) -> date:
     return date(idx // 12, idx % 12 + 1, 1)
 
 
-@router.get("/dashboard")
-def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    gym = get_gym(db)
-    t = today_local()
+def _members(db: Session, gym) -> list:
+    """Every member who hasn't left, as MemberOut, in a fixed number of queries."""
     members = db.scalars(
         select(Member).join(Member.user).where(User.is_active.is_(True)).options(
             selectinload(Member.user), selectinload(Member.trainer),
             selectinload(Member.memberships).selectinload(Membership.plan))
     ).unique().all()
-    outs = [member_out(m, gym.expiry_alert_days) for m in members]
+    fp = fingerprint_member_ids(db)
+    return members, [member_out(m, gym.expiry_alert_days, m.id in fp) for m in members]
+
+
+def _renew_soon(outs: list) -> list:
+    """Ending within the alert days, or ended in the last 30. Closest to the end date first, on either side;
+    on a tie the one still active comes first."""
+    due = [o for o in outs if o.status == "expiring" or (o.status == "expired" and o.days_left >= -30)]
+    return sorted(due, key=lambda o: (abs(o.days_left), o.status == "expired", o.name.lower()))
+
+
+@router.get("/dashboard")
+def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    gym = get_gym(db)
+    t = today_local()
+    members, outs = _members(db, gym)
     counts = {k: 0 for k in ("active", "expiring", "expired", "new")}
     for o in outs:
         counts[o.status] += 1
-
-    expiring = sorted([o for o in outs if o.status == "expiring"], key=lambda o: o.days_left)
-    recently_expired = sorted(
-        [o for o in outs if o.status == "expired" and o.days_left is not None and o.days_left >= -30],
-        key=lambda o: -o.days_left,
-    )
+    counts["expired_30d"] = sum(1 for o in outs if o.status == "expired" and o.days_left >= -30)
+    due = _renew_soon(outs)
     checkins_today = db.scalar(select(func.count()).select_from(Attendance).where(Attendance.day == t)) or 0
     pending_payments = db.scalar(select(func.count()).select_from(Payment).where(Payment.status == "pending")) or 0
 
     data = {
         "gym_name": gym.gym_name,
+        "alert_days": gym.expiry_alert_days,
         "total_members": len(outs),
         "counts": counts,
         "checkins_today": checkins_today,
         "pending_payments": pending_payments,
-        "expiring": [o.model_dump(mode="json") for o in expiring[:50]],
-        "recently_expired": [o.model_dump(mode="json") for o in recently_expired[:50]],
+        "renew_soon": [o.model_dump(mode="json") for o in due[:20]],
+        "renew_soon_total": len(due),
         "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t) and m.source != "import"),
         # filled the QR form, waiting for the owner; oldest first so nobody waits at the desk
         "waiting_approval": [
             {"id": jr.id, "name": jr.name, "phone": jr.phone, "submitted_at": jr.submitted_at.isoformat(),
              "preferred_plan": jr.preferred_plan.name if jr.preferred_plan else None}
-            for jr in db.scalars(select(JoinRequest).where(JoinRequest.status == "submitted")
+            for jr in db.scalars(select(JoinRequest).options(selectinload(JoinRequest.preferred_plan))
+                                 .where(JoinRequest.status == "submitted")
                                  .order_by(JoinRequest.submitted_at).limit(20))],
     }
 
     if user.role == "owner":  # money numbers for the owner only
+        # one query; months and days are the gym's, not UTC (Rule 5). Undone payments aren't "verified".
+        first = _month_start(t, 5)
+        rows = db.execute(select(Payment.verified_at, Payment.amount).where(
+            Payment.status == "verified", Payment.verified_at >= local_day_bounds(first)[0])).all()
+        by_month: dict[tuple[int, int], int] = {}
+        today_rev = 0
+        for at, amount in rows:
+            loc = to_local(at)
+            by_month[(loc.year, loc.month)] = by_month.get((loc.year, loc.month), 0) + amount
+            if loc.date() == t:
+                today_rev += amount
         revenue = []
         for back in range(5, -1, -1):
             s = _month_start(t, back)
-            e = _month_start(t, back - 1)
-            total = db.scalar(
-                select(func.coalesce(func.sum(Payment.amount), 0)).where(
-                    Payment.status == "verified",
-                    Payment.verified_at >= local_day_bounds(s)[0],
-                    Payment.verified_at < local_day_bounds(e)[0],
-                )
-            )
-            revenue.append({"month": s.strftime("%b %Y"), "amount": int(total or 0)})
-        today_rev = db.scalar(
-            select(func.coalesce(func.sum(Payment.amount), 0)).where(
-                Payment.status == "verified",
-                Payment.verified_at >= local_day_bounds(t)[0],
-                Payment.verified_at < local_day_bounds(t)[1],
-            )
-        )
+            revenue.append({"month": s.strftime("%b %Y"), "amount": by_month.get((s.year, s.month), 0)})
         data["revenue_by_month"] = revenue
         data["revenue_this_month"] = revenue[-1]["amount"]
-        data["revenue_today"] = int(today_rev or 0)
+        data["revenue_today"] = today_rev
 
-    # fingerprint punches today from people whose plan has ended
-    blocked = db.scalars(
-        select(Punch).where(Punch.result.in_(("expired", "disabled")),
-                            Punch.punched_at >= local_day_bounds(t)[0]).order_by(Punch.punched_at.desc())
+    # fingerprint punches today from people whose plan has ended: one query, newest first, one row each
+    blocked = db.execute(
+        select(Punch.member_id, Punch.punched_at, Member.code, User.name, User.phone)
+        .join(Member, Member.id == Punch.member_id).join(User, User.id == Member.user_id)
+        .where(Punch.result.in_(("expired", "disabled")), Punch.punched_at >= local_day_bounds(t)[0])
+        .order_by(Punch.punched_at.desc())
     ).all()
     seen, blocked_out = set(), []
-    for p in blocked:
-        if p.member_id in seen:
-            continue
-        seen.add(p.member_id)
-        m = db.get(Member, p.member_id)
-        blocked_out.append({"member_id": m.id, "name": m.user.name, "code": m.code, "phone": m.user.phone,
-                            "at": p.punched_at.isoformat()})
+    for mid, at, code, name, phone in blocked:
+        if mid not in seen:
+            seen.add(mid)
+            blocked_out.append({"member_id": mid, "name": name, "code": code, "phone": phone, "at": at.isoformat()})
     data["blocked_punches_today"] = blocked_out
-    data["machine"] = {"sync_mode": get_gym(db).device_sync_mode,
-                       "has_device": db.scalar(select(Device.id).where(Device.is_active.is_(True)).limit(1)) is not None}
+
+    # the machine: never connected is not "offline"; offline only after ONLINE_WITHIN without a word
+    last_seen = db.scalar(select(func.max(Device.last_seen)).where(Device.is_active.is_(True)))
+    has_device = db.scalar(select(Device.id).where(Device.is_active.is_(True)).limit(1)) is not None
+    data["machine"] = {"sync_mode": gym.device_sync_mode, "has_device": has_device,
+                       "last_seen": last_seen.isoformat() if last_seen else None,
+                       "offline": bool(has_device and last_seen and now_utc() - last_seen > ONLINE_WITHIN)}
     data["running_offers"] = [
         {"id": o.id, "name": o.name, "ends_on": o.ends_on.isoformat(), "code": o.code}
         for o in db.scalars(select(Offer).where(Offer.is_active.is_(True), Offer.starts_on <= t, Offer.ends_on >= t))
@@ -116,6 +130,58 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         for i in range(14)
     ]
     return data
+
+
+@router.get("/dashboard/renew-soon")
+def renew_soon(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50),
+               _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    """More of Today's "Renew soon" list, in the same order."""
+    _, outs = _members(db, get_gym(db))
+    due = _renew_soon(outs)
+    return {"items": [o.model_dump(mode="json") for o in due[offset:offset + limit]], "total": len(due)}
+
+
+# ---- change history (owner) ----
+
+HIDDEN_KEYS = {"health_note"}  # private to the member's file, never shown in a list of changes
+
+
+def _clean(d):
+    if not isinstance(d, dict):
+        return d
+    return {k: v for k, v in d.items() if k not in HIDDEN_KEYS}
+
+
+@router.get("/audit")
+def change_history(before_id: int | None = Query(None, ge=1), limit: int = Query(50, ge=1, le=100),
+                   _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+    """Every change to money, dates, members and the machine. Newest first; page with before_id."""
+    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit + 1)
+    if before_id:
+        q = q.where(AuditLog.id < before_id)
+    rows = db.scalars(q).all()
+    more, rows = len(rows) > limit, rows[:limit]
+    users = {u.id: u.name for u in db.scalars(select(User).where(User.id.in_({r.user_id for r in rows if r.user_id})))}
+    # which member each row is about, in two batch lookups
+    pay_ids = {r.entity_id for r in rows if r.entity == "payment" and r.entity_id}
+    pay_member = dict(db.execute(select(Payment.id, Payment.member_id).where(Payment.id.in_(pay_ids))).all()) if pay_ids else {}
+
+    def member_id(r):
+        if r.entity == "member":
+            return r.entity_id
+        if r.entity == "payment":
+            return pay_member.get(r.entity_id)
+        if r.entity == "join_request" and isinstance(r.after, dict):
+            return r.after.get("member_id")
+        return None
+
+    mids = {x for x in map(member_id, rows) if x}
+    mems = {m.id: {"id": m.id, "code": m.code, "name": n} for m, n in db.execute(
+        select(Member, User.name).join(User, User.id == Member.user_id).where(Member.id.in_(mids))).all()} if mids else {}
+    return {"more": more, "items": [
+        {"id": r.id, "at": r.at.isoformat(), "who": users.get(r.user_id, "System"), "action": r.action,
+         "entity": r.entity, "entity_id": r.entity_id, "member": mems.get(member_id(r)), "reason": r.reason,
+         "before": _clean(r.before), "after": _clean(r.after)} for r in rows]}
 
 
 @router.get("/settings", response_model=GymSettingsOut)

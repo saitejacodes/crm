@@ -29,6 +29,9 @@ interface DB {
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
   device: { serial: string; name: string; added: boolean } | null; punches: PU[]; du: DU[]; sync_mode: Mode;
   jr: JR[]; terms: { version: number; text: string };
+  /** the change history (added later; older saved demos start without it) */
+  log?: { id: number; at: string; user_id: number | null; action: string; entity: string; entity_id: number | null;
+    before: Record<string, unknown> | null; after: Record<string, unknown> | null; reason: string | null }[];
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
@@ -166,7 +169,12 @@ function admOut(m: M) {
     signed_name: a?.signed_name ?? null, emergency_contact: m.emergency_contact, health_note: a?.health_note ?? null };
 }
 const userOut = (u: U) => ({ id: u.id, name: u.name, phone: u.phone, email: u.email, role: u.role, is_active: u.is_active, member_id: db.members.find((m) => m.user_id === u.id)?.id ?? null });
-const msOut = (x: MS) => ({ ...x, plan_name: planOf(x.plan_id).name });
+const msOut = (x: MS) => ({ ...x, source: x.source ?? "app", plan_name: planOf(x.plan_id).name });
+const ownerId = () => db.users.find((x) => x.role === "owner")?.id ?? null;
+function logIt(userId: number | null, action: string, entity: string, entityId: number | null,
+  before: Record<string, unknown> | null, after: Record<string, unknown> | null, reason: string | null = null) {
+  (db.log ??= []).push({ id: nid(), at: nowStamp(), user_id: userId, action, entity, entity_id: entityId, before, after, reason: reason || null });
+}
 function payOut(p: PAY) {
   const m = memberById(p.member_id), ms = db.ms.find((x) => x.id === p.membership_id);
   return { ...p, member_name: userOf(m).name, member_code: m.code, plan_name: ms ? planOf(ms.plan_id).name : null, list_price: ms?.list_price ?? null,
@@ -456,6 +464,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     if (b2 === "memberships") return msOf(m).sort((x, y) => y.id - x.id).map(msOut);
     if (b2 === "payments" && M_ === "GET") { need(u, ...STAFF); return db.pays.filter((p) => p.member_id === m.id).sort((x, y) => y.id - x.id).map(payOut); }
     if (b2 === "payments") { need(u, ...STAFF); return payOut(deskPayment(m, b as never, u)); }
+    if (b2 === "timeline") { need(u, ...STAFF); return timeline(m); }
     if (b2 === "attendance") return db.att.filter((x) => x.member_id === m.id).sort((x, y) => y.day.localeCompare(x.day)).map(attOut);
     if (b2 === "workout") {
       if (M_ === "PUT") db.workouts[m.id] = { workout: String(b.workout ?? ""), diet: String(b.diet ?? ""), trainer_id: u.id, updated_at: nowStamp() };
@@ -518,6 +527,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       Object.assign(p, { status: "void", voided_at: nowStamp(), void_reason: why, utr: null,
         note: [`Recorded by mistake: ${why}${utr ? ` (UTR ${utr})` : ""}`, p.note].filter(Boolean).join("; ") });
       if (ms) ms.status = "cancelled";
+      logIt(u.id, "payment_void", "payment", p.id, { status: "verified", amount: p.amount }, { status: "void" }, why);
       const vm = memberById(p.member_id);
       // wrong member: an add the machine hasn't taken yet never goes out
       if (!wantsAccess(vm) && !db.du.some((x) => x.member_id === vm.id)) vm.device_enabled = null;
@@ -538,7 +548,12 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     return db.att.filter((x) => x.day === day).sort((x, y) => y.check_in_at.localeCompare(x.check_in_at)).map(attOut);
   }
 
-  if (a === "dashboard") { need(u, ...STAFF); return dashboard(u); }
+  if (a === "dashboard") {
+    need(u, ...STAFF);
+    if (b1 === "renew-soon") { const due = renewSoon(), off = Number(q.get("offset") ?? 0); return { items: due.slice(off, off + Number(q.get("limit") ?? 20)), total: due.length }; }
+    return dashboard(u);
+  }
+  if (a === "audit") { need(u, "owner"); return auditList(q); }
   if (a === "import") { need(u, "owner"); return importRoute(b1, b); }
   if (a === "settings") {
     if (M_ === "PUT") { need(u, "owner"); if (b.upi_id && !String(b.upi_id).includes("@")) fail(422, "UPI ID looks wrong (should be like name@bank)"); Object.assign(db.gym, b); }
@@ -615,21 +630,28 @@ function workoutOut(memberId: number) {
   return { member_id: memberId, workout: w?.workout ?? "", diet: w?.diet ?? "", trainer_id: w?.trainer_id ?? null, trainer_name: tr?.name ?? null, updated_at: w?.updated_at ?? null };
 }
 
+/** Ending within the alert days, or ended in the last 30: closest to the end date first, either side. */
+function renewSoon() {
+  const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut);
+  return outs.filter((o) => o.status === "expiring" || (o.status === "expired" && o.days_left! >= -30))
+    .sort((x, y) => Math.abs(x.days_left!) - Math.abs(y.days_left!) || Number(x.status === "expired") - Number(y.status === "expired") || x.name.localeCompare(y.name));
+}
 function dashboard(u: U) {
   const t = today();
   const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut);
-  const counts = { active: 0, expiring: 0, expired: 0, new: 0 };
-  outs.forEach((o) => counts[o.status]++);
+  const counts = { active: 0, expiring: 0, expired: 0, new: 0, expired_30d: 0 };
+  outs.forEach((o) => { counts[o.status]++; if (o.status === "expired" && o.days_left! >= -30) counts.expired_30d++; });
+  const due = renewSoon();
   const data: Record<string, unknown> = {
-    gym_name: db.gym.gym_name, total_members: outs.length, counts,
+    gym_name: db.gym.gym_name, alert_days: db.gym.expiry_alert_days, total_members: outs.length, counts,
     checkins_today: db.att.filter((a) => a.day === t).length,
     pending_payments: db.pays.filter((p) => p.status === "pending").length,
-    expiring: outs.filter((o) => o.status === "expiring").sort((a, b) => a.days_left! - b.days_left!),
-    recently_expired: outs.filter((o) => o.status === "expired" && o.days_left! >= -30).sort((a, b) => b.days_left! - a.days_left!),
+    renew_soon: due.slice(0, 20), renew_soon_total: due.length,
     waiting_approval: db.jr.filter((j) => j.status === "submitted").sort((a, b) => a.submitted_at!.localeCompare(b.submitted_at!)).slice(0, 20)
       .map((j) => ({ id: j.id, name: j.f.name, phone: j.f.phone, submitted_at: j.submitted_at, preferred_plan: j.f.preferred_plan_id ? planOf(Number(j.f.preferred_plan_id)).name : null })),
     new_this_month: db.members.filter((m) => m.joined_on.slice(0, 7) === t.slice(0, 7) && m.source !== "import").length,
-    machine: { sync_mode: db.sync_mode, has_device: !!db.device?.added },
+    // the demo machine is always connected
+    machine: { sync_mode: db.sync_mode, has_device: !!db.device?.added, last_seen: db.device?.added ? nowStamp() : null, offline: false },
     blocked_punches_today: [...new Map(db.punches.filter((p) => p.result !== "ok" && p.result !== "unknown" && p.punched_at.startsWith(t)).map((p) => {
       const m = memberById(p.member_id!); return [m.id, { member_id: m.id, name: userOf(m).name, code: m.code, phone: userOf(m).phone, at: p.punched_at }];
     })).values()],
@@ -647,6 +669,41 @@ function dashboard(u: U) {
     data.revenue_today = db.pays.filter((p) => p.status === "verified" && p.verified_at?.startsWith(t)).reduce((s, p) => s + p.amount, 0);
   }
   return data;
+}
+
+const TIMELINE = ["end_date_change", "member_left", "member_back", "machine_id_change", "member_merge", "member_update", "import_update"];
+function timeline(m: M) {
+  const names = Object.fromEntries(db.users.map((x) => [x.id, x.name]));
+  const endOfDay = (d: string) => `${d}T23:59:59+05:30`;
+  const items: { at: string; kind: string; [k: string]: unknown }[] = [];
+  for (const p of db.pays.filter((x) => x.member_id === m.id)) items.push({ at: p.verified_at ?? p.created_at, kind: "payment", payment: payOut(p) });
+  for (const x of msOf(m).filter((x) => x.source === "import")) items.push({ at: x.created_at, kind: "register", paid_till: x.end_date, plan: planOf(x.plan_id).name });
+  for (const r of db.log ?? []) if (r.entity === "member" && r.entity_id === m.id && TIMELINE.includes(r.action))
+    items.push({ at: r.at, kind: "change", action: r.action, before: r.before, after: r.after, reason: r.reason, who: r.user_id ? names[r.user_id] ?? "System" : "System" });
+  const months = new Map<string, number>();
+  for (const a of db.att.filter((x) => x.member_id === m.id && x.day >= addDays(today(), -365))) months.set(a.day.slice(0, 7), (months.get(a.day.slice(0, 7)) ?? 0) + 1);
+  for (const [month, count] of months) {
+    const [y, mo] = month.split("-").map(Number);
+    const last = iso(new Date(y, mo, 0));
+    items.push({ at: endOfDay(last < today() ? last : today()), kind: "visits", month, count });
+  }
+  items.push({ at: `${m.joined_on}T00:00:00+05:30`, kind: "joined", on: m.joined_on, source: m.source });
+  const ms = (s: string) => new Date(s).getTime();
+  return items.sort((x, y) => ms(y.at) - ms(x.at)).slice(0, 100);
+}
+function auditList(q: URLSearchParams) {
+  const before = Number(q.get("before_id") ?? 0), limit = Math.min(100, Number(q.get("limit") ?? 50));
+  const names = Object.fromEntries(db.users.map((x) => [x.id, x.name]));
+  const rows = [...(db.log ?? [])].sort((x, y) => y.id - x.id).filter((r) => !before || r.id < before);
+  const memberOf = (r: NonNullable<DB["log"]>[number]) => {
+    const id = r.entity === "member" ? r.entity_id : r.entity === "payment" ? db.pays.find((p) => p.id === r.entity_id)?.member_id
+      : r.entity === "join_request" ? (r.after?.member_id as number | undefined) : null;
+    const m = id ? db.members.find((x) => x.id === id) : null;
+    return m ? { id: m.id, code: m.code, name: userOf(m).name } : null;
+  };
+  const strip = (d: Record<string, unknown> | null) => d && Object.fromEntries(Object.entries(d).filter(([k]) => k !== "health_note"));
+  return { more: rows.length > limit, items: rows.slice(0, limit).map((r) => ({ ...r, who: r.user_id ? names[r.user_id] ?? "System" : "System",
+    member: memberOf(r), before: strip(r.before), after: strip(r.after) })) };
 }
 
 /* ---------------- existing members and the machine (mirror routers/imports.py, devices.py, members.py) ---------------- */
@@ -672,6 +729,7 @@ function machineRoute(M_: string, b1: string, b2: string, b3: string, q: URLSear
       if (!["off", "add_only", "full"].includes(mode)) fail(422, "mode: pick off, add_only or full");
       if (mode !== "off" && (!db.device?.added || !db.du.length)) fail(400, "Read the users from the machine first.");
       if (mode === "full" && String(b.confirm ?? "").trim().toUpperCase() !== "FULL") fail(400, "Type FULL to confirm.");
+      logIt(ownerId(), "sync_mode_change", "gym_settings", 1, { mode: db.sync_mode }, { mode }, (b.reason as string) ?? null);
       db.sync_mode = mode;
       const c: Record<string, number> = {};
       if (mode !== "off") for (const m of db.members) { const r = syncDevice(m); c[r] = (c[r] ?? 0) + 1; }
@@ -732,13 +790,14 @@ function machineRoute(M_: string, b1: string, b2: string, b3: string, q: URLSear
 function ownerTool(m: M, tool: string, b: Body): unknown {
   const reason = String(b.reason ?? "").trim();
   if ((tool === "new-machine-id" || tool === "back") && reason.length < 3) fail(422, "reason: write a few words");
-  if (tool === "new-machine-id") { for (const x of db.du) if (x.member_id === m.id) x.member_id = null; m.pin = null; m.device_enabled = null; m.pin = nextPin(); syncDevice(m); return memberOut(m); }
+  if (tool === "new-machine-id") { const old = m.pin; for (const x of db.du) if (x.member_id === m.id) x.member_id = null; m.pin = null; m.device_enabled = null; m.pin = nextPin(); syncDevice(m); logIt(ownerId(), "machine_id_change", "member", m.id, { pin: old }, { pin: m.pin }, reason); return memberOut(m); }
   if (tool === "merge") fail(501, "Merging isn't in the demo. In the real app it moves payments and visits and switches the duplicate off.");
   if (tool !== "back" && reason.length < 3) fail(422, "reason: write a few words");
-  if (tool === "left") { if (!userOf(m).is_active) fail(400, "Already marked as left."); userOf(m).is_active = false; syncDevice(m); }
-  if (tool === "back") { if (userOf(m).is_active) fail(400, "Already active."); userOf(m).is_active = true; syncDevice(m); }
+  if (tool === "left") { if (!userOf(m).is_active) fail(400, "Already marked as left."); userOf(m).is_active = false; syncDevice(m); logIt(ownerId(), "member_left", "member", m.id, { is_active: true }, { is_active: false }, reason); }
+  if (tool === "back") { if (userOf(m).is_active) fail(400, "Already active."); userOf(m).is_active = true; syncDevice(m); logIt(ownerId(), "member_back", "member", m.id, { is_active: false }, { is_active: true }, reason); }
   if (tool === "end-date") {
     const want = String(b.paid_till);
+    logIt(ownerId(), "end_date_change", "member", m.id, { paid_till: status(m).end_date }, { paid_till: want }, reason);
     const active = msOf(m).filter((x) => x.status === "active" && x.end_date).sort((x, y) => x.end_date!.localeCompare(y.end_date!) || x.id - y.id);
     const last = active.pop() ?? fail(400, "No plan yet. Record a payment, or bring them in from the register.");
     if (want < last.start_date!) fail(400, `Can't be before this period started (${last.start_date}).`);
@@ -973,6 +1032,7 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
     const pay = deskPayment(m, { plan_id: Number(b.plan_id), method: String(b.method), utr,
       ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start, "join");
     j.status = "approved"; j.member_id = m.id;
+    logIt(u.id, "join_approve", "join_request", j.id, null, { member_id: m.id, code: m.code, plan: planOf(Number(b.plan_id)).name });
     return { member: memberOut(m), receipt_no: pay.receipt_no, machine_user_id: m.pin, sync_mode: db.sync_mode, valid_till: status(m).end_date, amount: pay.amount };
   } catch (e) { db = JSON.parse(before); throw e; }
 }

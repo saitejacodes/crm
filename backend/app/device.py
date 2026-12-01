@@ -30,7 +30,7 @@ from .models import Attendance, Device, DeviceCommand, DeviceUser, FingerTemplat
 from .services import get_gym, member_status, next_device_pin, now_utc
 
 SWEEP_EVERY = timedelta(hours=1)
-ONLINE_WITHIN = timedelta(minutes=5)
+ONLINE_WITHIN = timedelta(minutes=10)  # the Machine page and the Today warning use the same window
 RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine rebooted, network dropped)
 
 

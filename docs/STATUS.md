@@ -11,10 +11,62 @@
 | 1. Foundations | Done | `1f655af` |
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
-| 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, fixes commit |
-| 5. Simpler dashboard | Next | — |
+| 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
+| 5. Simpler dashboard | Built, being checked | this commit |
+| 6. WhatsApp | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 5 report: the owner's Today screen
+
+### What changed
+- **Tabs (owner):** Today · Members · Payments · Machine · More.
+  - More holds Plans and prices, Offers and discounts, Gym details and UPI, Bring in existing members, and **Change history**.
+  - Workout plans show only while the members' app is on. Team is hidden (the page still works at `/team`).
+  - Staff and trainer tabs are unchanged.
+- **Today, top to bottom:**
+  - Warnings: machine never connected; **"Fingerprint machine offline since 10:42 am"** after 10 minutes without a word; the go-live note.
+  - Two buttons: **+ Add member**, and **Renew a member** (type 2 letters, a mobile, a member ID or a machine ID; people who left are hidden).
+  - Waiting for approval (only when something waits).
+  - Four tiles, each opening the matching list: Active members · Ending in 7 days · Ended in last 30 days · Collected today. They match the Members filters exactly (tested).
+  - Who tried to enter with an expired plan today.
+  - **Renew soon:** closest to the end date first (ends today, then ended yesterday / ends tomorrow, ...). Each row has **Remind** (WhatsApp) and **Renew**. The first 20 show, then "Show 20 more".
+  - Money and visits, folded away. The money chart says imported register members are not counted. Visit bars show their count without hovering.
+- **Members:**
+  - Filters are kept in the link, so the Today tiles open them, and a new **Active** filter means paid up, including people ending soon.
+  - Sort by name or by paid-till date.
+  - On a phone each row shows the member ID, plan, paid-till date and whether a fingerprint is saved, with **Call** and **WhatsApp** buttons.
+- **A member's page:**
+  - Shows paid-till date, machine ID and fingerprint right under the name.
+  - Buttons: Renew, Remind on WhatsApp, Call, Check in, Edit.
+  - A new **History** list replaces the payments list: payments (undone ones too), the register entry, paid-till changes with the reason, left/back, new machine ID, merges, visits per month, and the joining day.
+  - The admission form is folded away.
+- **Change history page** (owner only): who changed what and why, newest first, with "Show what changed". Health notes are never shown in it.
+- **Reminder text** no longer says "renew in the app"; it says "at the reception".
+- **Phone app:** a 512px icon, a service worker (it saves the app's screens only, never member data or money; page loads still go to the internet first), an "Add to home screen" hint on Android, and a "You're offline" banner.
+- **Speed:** Today and the Members list used to run one extra database query per member (to check for a fingerprint). Now they run the same number of queries for 20 members or 200 (tested), and Today takes about 30 ms with 500 members on SQLite and on Postgres. New index on memberships (migration 0007).
+- **Text fixes** from Prompt 1: Settings, Offers and Workouts no longer mention the member app.
+
+### How it was tested
+- Backend: 174 pass on SQLite; on Postgres 173 pass and 1 is skipped. `tests/test_dashboard.py` has 12 new tests:
+  - figures equal the member filters;
+  - Renew soon order and paging;
+  - Collected today equals the Payments total, and undone payments and imports add ₹0;
+  - months counted in gym time (23:50 vs 00:10 IST);
+  - query count is constant;
+  - 500 members in under 0.5 s;
+  - machine offline after 10 minutes;
+  - member history and the register entry;
+  - Change history is owner only, paged, with no health notes;
+  - migration 0007 up, down and up again.
+- Migration 0007 on a copy of the audit DB: 8 members, 7 payments, ₹20,500 unchanged; down and up OK.
+- Frontend: type check, real build and demo build pass. In the demo at 360px: Today, renewing from "Renew soon" (the row leaves the list), the More sheet, Members with "ended in last 30 days", a member's History, and Change history.
+
+### Notes
+- The machine's "online" window is now 10 minutes everywhere (it was 5). This also affects the go-live checklist.
+- No screenshots tool was added. Playwright would add about 150 MB, so I'm asking first (question 52).
 
 ---
 
@@ -392,6 +444,10 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
   - The member-app UPI queue stays hidden unless something waits.
   - Member-app plan wording is untouched.
   - "Share receipt on WhatsApp" moves to Prompt 6. The dashboard "collected today" redesign is Prompt 5.
+- Prompt 5:
+  - Staff Today keeps "In the gym today" as its fourth tile. The staff and trainer tabs are unchanged (staff keep the Check in tab, with no Machine tab).
+  - There is no trainer home page and no staff filter in Change history.
+  - The Team page is hidden from the owner's menu; it still opens at `/team`.
 
 ---
 
@@ -459,3 +515,14 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 41. **Charging more than the plan price:** do you ever add a joining/admission fee or personal training? Right now the app refuses an amount above the plan price.
 42. **Part payments:** do members ever pay part now and the rest later? There is no "balance due" yet.
 43. **Undone payments in Excel:** listed with the paid ones (amount left empty, what I built), on a separate sheet, or left out?
+
+### From Prompt 5 (Today screen)
+44. **Renew soon order:** I put the people closest to their end date first, on either side (ends today, then ended yesterday / ends tomorrow). Should people whose plan already ended come first instead?
+45. **Hand check-in:** I took the Check in tab off the owner's tabs. It stays on each member's page and in "See today's check-ins". Do you still check people in by hand, or does everyone use the fingerprint machine?
+46. **Extra features:** workout plans and the entrance QR screen stay hidden while the members' app is off, because both only work through that app. Do you want switches for them in Settings anyway?
+47. **Change history:** owner only, called "Change history". OK?
+48. **App icon:** I enlarged the current logo to 512px and it looks soft. Can you send a sharp logo, at least 512×512? (Same as question 24.)
+49. **Install hint:** on Android, Today shows "Add this app to your home screen" until you tap Not now. OK?
+50. **Machine offline warning:** shown after 10 minutes without a word from the machine, and the Machine page now uses the same 10 minutes (it was 5). Is 10 minutes right?
+51. **Visits in member history:** one line per month ("Came 12 times in Nov 2026"). Or every single visit?
+52. **Screenshots:** the plan asks for automatic screenshots. That needs Playwright, a new tool of about 150 MB. Add it (demo data only, saved in `docs/screens/`), or skip it?

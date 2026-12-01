@@ -110,6 +110,7 @@ class Plan(Base):
 class Membership(Base):
     """One paid period. status: pending (awaiting payment verification), active, cancelled."""
     __tablename__ = "memberships"
+    __table_args__ = (Index("ix_memberships_member_status_end", "member_id", "status", "end_date"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
     plan_id: Mapped[int] = mapped_column(ForeignKey("plans.id"))

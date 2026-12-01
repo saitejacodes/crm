@@ -8,6 +8,7 @@ import { Button, Spinner } from "./ui";
 
 /* each screen downloads only when it is opened */
 const Attendance = lazy(() => import("./pages/Attendance"));
+const ChangeHistory = lazy(() => import("./pages/ChangeHistory"));
 const ChangePassword = lazy(() => import("./pages/ChangePassword"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Join = lazy(() => import("./pages/Join"));
@@ -66,6 +67,7 @@ export default function App() {
           <Route path="members/import" element={<Import />} />
           <Route path="team" element={<Team />} />
           <Route path="settings" element={<Settings />} />
+          <Route path="history" element={<ChangeHistory />} />
         </>}
         <Route path="*" element={<Navigate to={home} replace />} />
       </Route>

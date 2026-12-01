@@ -107,7 +107,8 @@ def test_going_live_needs_the_machine_read_and_full_needs_the_word(client, owner
     assert a[-1].before == {"mode": "off"} and a[-1].after == {"mode": "full"} and a[-1].reason == "checked"
     # the settings screen can't change it by accident
     client.put("/api/settings", headers=owner, json={"gym_name": "SV", "expiry_alert_days": 7})
-    assert client.get("/api/dashboard", headers=owner).json()["machine"] == {"sync_mode": "full", "has_device": True}
+    mach = client.get("/api/dashboard", headers=owner).json()["machine"]
+    assert mach["sync_mode"] == "full" and mach["has_device"] is True
 
 
 def test_preview_lists_who_full_mode_would_remove(client, owner):

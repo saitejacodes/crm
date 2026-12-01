@@ -247,7 +247,7 @@ def test_expiring_expired_and_lapsed_renewal(client, owner):
     _shift_memberships(m["id"], -(left - 4))  # 4 days left
     got = client.get(f"/api/members/{m['id']}", headers=owner).json()
     assert got["status"] == "expiring" and got["days_left"] == 4
-    assert [x["id"] for x in client.get("/api/dashboard", headers=owner).json()["expiring"]] == [m["id"]]
+    assert [x["id"] for x in client.get("/api/dashboard", headers=owner).json()["renew_soon"]] == [m["id"]]
 
     _shift_memberships(m["id"], -10)  # expired 6 days ago
     got = client.get(f"/api/members/{m['id']}", headers=owner).json()
