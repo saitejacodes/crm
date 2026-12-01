@@ -28,8 +28,8 @@ from .services import ensure_gym
 BACKEND = Path(__file__).resolve().parents[1]
 
 # placeholder prices until the owner sets the real ones (Settings -> Plans and prices)
-DEFAULT_PLANS = [
-    ("Monthly", 30, 1000), ("Quarterly", 90, 2700), ("Half-yearly", 180, 5000), ("Yearly", 365, 9000),
+DEFAULT_PLANS = [  # name, days (for sorting), calendar months, price
+    ("Monthly", 30, 1, 1000), ("Quarterly", 90, 3, 2700), ("Half-yearly", 180, 6, 5000), ("Yearly", 365, 12, 9000),
 ]
 
 
@@ -118,7 +118,7 @@ def init() -> None:
     with Session(engine) as db:
         ensure_gym(db)
         if not db.scalar(select(Plan.id).limit(1)):
-            db.add_all(Plan(name=n, duration_days=d, price=p, is_active=True) for n, d, p in DEFAULT_PLANS)
+            db.add_all(Plan(name=n, duration_days=d, duration_months=mo, price=p, is_active=True) for n, d, mo, p in DEFAULT_PLANS)
             print("Added the 4 standard plans with placeholder prices. Set the real prices in the app.")
         if not _owner_exists(db):
             made = create_owner(db, interactive=False)

@@ -1,3 +1,5 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -7,7 +9,7 @@ from ..db import get_db
 from ..models import Member, Membership, Offer, Plan, User
 from ..pricing import quote
 from ..schemas import OfferIn, OfferOut, QuoteOut
-from ..services import audit, require_found, today_local
+from ..services import audit, next_period, require_found, today_local
 
 router = APIRouter(prefix="/api", tags=["offers & pricing"])
 
@@ -62,11 +64,12 @@ def update_offer(offer_id: int, body: OfferIn, user: User = Depends(require("own
 
 
 @router.get("/quotes", response_model=list[QuoteOut])
-def plan_quotes(member_id: int | None = None, code: str | None = None,
-                user: User = Depends(current_user), db: Session = Depends(get_db)):
-    """Price of every active plan today, after offers. Members get their own prices."""
+def plan_quotes(member_id: int | None = None, code: str | None = None, start: date | None = None,
+                from_old_end: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Price of every active plan today, after offers, and the dates the period would run (the server's
+    rule, so screens never do date maths). Members get their own prices."""
     if user.role == "member":
-        member = user.member
+        member, start, from_old_end = user.member, None, False
     elif member_id is not None:
         if user.role not in STAFF:
             raise HTTPException(403, "You don't have access to this")
@@ -79,6 +82,11 @@ def plan_quotes(member_id: int | None = None, code: str | None = None,
             q = quote(db, p, member, today_local(), code)
         except HTTPException:
             q = quote(db, p, member, today_local(), None)  # code not valid for this plan: show normal price
-        out.append(QuoteOut(plan_id=p.id, plan_name=p.name, duration_days=p.duration_days, list_price=q.list_price,
+        try:
+            s, e = next_period(db, member.id if member else None, p, start, from_old_end)
+        except HTTPException:
+            s = e = None  # e.g. continuing from the old end date would already be over for this plan
+        out.append(QuoteOut(plan_id=p.id, plan_name=p.name, duration_days=p.duration_days,
+                            duration_months=p.duration_months, start_date=s, end_date=e, list_price=q.list_price,
                             discount=q.discount, price=q.price, offer_name=q.offer_name))
     return out

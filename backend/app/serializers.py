@@ -1,6 +1,6 @@
 from .models import Attendance, Member, Membership, Payment, User
 from .schemas import AdmissionOut, AttendanceOut, MemberOut, MembershipOut, PaymentOut, UserOut
-from .services import is_default_password, member_status
+from .services import is_default_password, member_status, void_blocker
 
 
 def user_out(u: User, check_password: bool = False) -> UserOut:
@@ -53,7 +53,10 @@ def payment_out(p: Payment) -> PaymentOut:
         list_price=p.membership.list_price if p.membership else None,
         discount=(p.membership.discount or 0) if p.membership else 0,
         discount_note=p.membership.discount_note if p.membership else None,
-        created_at=p.created_at, verified_at=p.verified_at,
+        created_at=p.created_at, verified_at=p.verified_at, source=p.source or "desk",
+        period_start=p.membership.start_date if p.membership else None,
+        period_end=p.membership.end_date if p.membership else None,
+        can_void=void_blocker(p) is None, void_reason=p.void_reason, voided_at=p.voided_at,
     )
 
 

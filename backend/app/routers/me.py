@@ -84,7 +84,8 @@ def submit_upi_payment(body: UpiSubmitIn, user: User = Depends(require("member")
     ms.plan = plan
     db.add(ms)
     db.flush()
-    p = Payment(member_id=m.id, membership_id=ms.id, amount=q.price, method="upi", utr=body.utr, status="pending")
+    p = Payment(member_id=m.id, membership_id=ms.id, amount=q.price, method="upi", utr=body.utr, status="pending",
+                source="member_upi")
     p.member, p.membership = m, ms
     db.add(p)
     db.commit()

@@ -95,7 +95,7 @@ def test_public_get_leaks_nothing(client, owner):
     r = client.get(f"/api/public/join/{q['token']}")
     assert set(r.json()) == {"gym_name", "logo", "timings", "plans", "terms", "state", "expires_at", "seconds_left"}
     assert "9876500001" not in r.text and "Sai" not in r.text
-    assert set(r.json()["plans"][0]) == {"id", "name", "duration_days", "price", "offer_price", "offer_name"}
+    assert set(r.json()["plans"][0]) == {"id", "name", "duration_days", "duration_months", "price", "offer_price", "offer_name"}
     assert client.get("/api/public/join/not-a-real-token").status_code == 410
 
 

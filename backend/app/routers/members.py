@@ -49,8 +49,10 @@ def _validate_trainer(db: Session, trainer_id: int | None):
 
 
 def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff: User,
-                        start: date | None = None) -> Payment:
+                        start: date | None = None, source: str = "desk") -> Payment:
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
+    if body.from_old_end and staff.role != "owner":
+        raise HTTPException(403, "Only the owner can count a plan from the old end date.")
     if member.id and db.scalar(select(Payment).where(Payment.member_id == member.id, Payment.status == "pending")):
         # taking cash now and confirming their UPI later would give them two plans
         raise HTTPException(409, f"{member.user.name} has a UPI payment waiting. Confirm or reject it under Payments first.")
@@ -58,7 +60,7 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
     if utr and (used := db.scalar(select(Payment).where(Payment.utr == utr))):
         raise HTTPException(409, f"This transaction ID was already used for {used.member.user.name} "
                                  f"on {to_local(used.created_at):%d %b %Y}.")
-    if body.amount is not None and body.amount != plan.price:
+    if body.amount is not None:  # a typed price always wins, even the full price while an offer runs
         if staff.role != "owner":
             raise HTTPException(403, "Only the owner can give a custom discount. Use an offer instead.")
         q = manual_quote(plan, body.amount, body.discount_reason)
@@ -72,13 +74,17 @@ def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff:
     ms.plan = plan
     db.add(ms)
     db.flush()
+    old_end = member_status(member)["end_date"] if body.from_old_end else None
     p = Payment(member_id=member.id, membership_id=ms.id, amount=amount, method=body.method,
-                utr=utr, note=body.note, status="pending")
+                utr=utr, note=body.note, status="pending", source=source)
     p.membership = ms
     db.add(p)
     db.flush()
-    mark_verified(db, p, staff.id, start)
+    mark_verified(db, p, staff.id, start, body.from_old_end)
     db.flush()
+    if body.from_old_end:
+        audit(db, staff, "renew_from_old_end", "payment", p.id, {"old_end": old_end},
+              {"start": ms.start_date, "end": ms.end_date, "plan": plan.name})
     if custom:
         audit(db, staff, "custom_price", "payment", p.id, {"list_price": plan.price},
               {"amount": amount, "plan": plan.name, "member_id": member.id}, body.discount_reason)

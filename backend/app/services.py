@@ -1,4 +1,5 @@
 """Business rules shared by routers."""
+import calendar
 import json
 import hashlib
 import hmac
@@ -137,21 +138,46 @@ def member_status(member: Member, alert_days: int = 7) -> dict:
     return {"status": st, "end_date": end, "days_left": days_left, "plan": m.plan.name}
 
 
-def activate_membership(db: Session, ms: Membership, start: date | None = None) -> None:
-    """Start right after the member's latest active period ends, or today if lapsed. A new member approved
-    from the join form may start on the day they actually joined (`start`, up to a month back)."""
+def plan_end(plan, start: date) -> date:
+    """Last day of a period. Month plans: the day before the same date N months later, or that month's
+    last day when the date doesn't exist (15 Jan -> 14 Feb, 31 Jan -> 28 Feb, 31 Mar -> 30 Apr).
+    Day plans: start + days - 1. The one rule for every end date the app shows or saves."""
+    months = getattr(plan, "duration_months", None)
+    if not months:
+        return start + timedelta(days=plan.duration_days - 1)
+    y, m = divmod(start.month - 1 + months, 12)
+    y, m = start.year + y, m + 1
+    last = calendar.monthrange(y, m)[1]
+    return date(y, m, start.day) - timedelta(days=1) if start.day <= last else date(y, m, last)
+
+
+def next_period(db: Session, member_id: int | None, plan, start: date | None = None,
+                from_old_end: bool = False) -> tuple[date, date]:
+    """When a new period would run. Right after the member's latest active period, or today if lapsed.
+    A new member approved from the join form may start on the day they actually joined (`start`).
+    `from_old_end` (owner only): a lapsed member's new plan counts from the day after the old one ended."""
+    t = today_local()
+    latest_end = db.scalar(select(func.max(Membership.end_date)).where(
+        Membership.member_id == member_id, Membership.status == "active")) if member_id else None
+    if from_old_end:
+        if latest_end is None:
+            raise HTTPException(400, "They have no earlier plan to continue from.")
+        if latest_end >= t:
+            raise HTTPException(400, "Their plan is still running, so the new one already starts after it.")
+        s = latest_end + timedelta(days=1)
+        if plan_end(plan, s) < t:
+            raise HTTPException(400, "That period is already over. Start from today instead.")
+        return s, plan_end(plan, s)
+    s = start or t
+    if latest_end and latest_end >= s:
+        s = latest_end + timedelta(days=1)
+    return s, plan_end(plan, s)
+
+
+def activate_membership(db: Session, ms: Membership, start: date | None = None, from_old_end: bool = False) -> None:
     if ms.status == "active":
         return
-    latest_end = db.scalar(
-        select(func.max(Membership.end_date)).where(
-            Membership.member_id == ms.member_id, Membership.status == "active"
-        )
-    )
-    start = start or today_local()
-    if latest_end and latest_end >= start:
-        start = latest_end + timedelta(days=1)
-    ms.start_date = start
-    ms.end_date = start + timedelta(days=ms.plan.duration_days - 1)
+    ms.start_date, ms.end_date = next_period(db, ms.member_id, ms.plan, start, from_old_end)
     ms.status = "active"
 
 
@@ -183,9 +209,18 @@ def add_member(db: Session, member: Member) -> Member:
 
 
 def period_start(plan, end: date) -> date:
-    """First day of a period that ends on `end` (used for imported paid-till dates).
-    The single place to change if plans move to calendar months."""
-    return end - timedelta(days=plan.duration_days - 1)
+    """First day of a period that ends on `end` (used for imported paid-till dates): the inverse of plan_end."""
+    months = getattr(plan, "duration_months", None)
+    if not months:
+        return end - timedelta(days=plan.duration_days - 1)
+    nxt = end + timedelta(days=1)
+    y, m = divmod(nxt.month - 1 - months, 12)
+    y, m = nxt.year + y, m + 1
+    guess = date(y, m, min(nxt.day, calendar.monthrange(y, m)[1]))
+    for d in (guess, guess + timedelta(days=1), guess - timedelta(days=1), guess + timedelta(days=2), guess + timedelta(days=3)):
+        if plan_end(plan, d) == end:
+            return d
+    return guess  # an end date no month plan can produce (like 30 Mar): the nearest start
 
 
 def audit(db: Session, user, action: str, entity: str, entity_id: int | None = None,
@@ -203,13 +238,60 @@ def is_default_password(user) -> bool:
     return user.role == "member" and verify_password(user.phone, user.password_hash)
 
 
-def mark_verified(db: Session, payment: Payment, by_user_id: int, start: date | None = None) -> None:
+def mark_verified(db: Session, payment: Payment, by_user_id: int, start: date | None = None,
+                  from_old_end: bool = False) -> None:
     payment.status = "verified"
     payment.verified_by = by_user_id
     payment.verified_at = now_utc()
     payment.receipt_no = next_receipt_no(db)
     if payment.membership is not None:
-        activate_membership(db, payment.membership, start)
+        activate_membership(db, payment.membership, start, from_old_end)
+
+
+VOID_WINDOW = timedelta(hours=24)
+
+
+def _later_period(p: Payment) -> Membership | None:
+    ms = p.membership
+    if ms is None or ms.status != "active" or not ms.start_date:
+        return None
+    later = [x for x in p.member.memberships
+             if x.status == "active" and x.id != ms.id and x.start_date and x.start_date > ms.start_date]
+    return min(later, key=lambda x: x.start_date, default=None)
+
+
+def void_blocker(p: Payment, db: Session | None = None) -> str | None:
+    """Why this payment can't be undone, or None if it can (owner, within 24 hours, nothing after it)."""
+    if p.status != "verified":
+        return "Only a confirmed payment can be undone."
+    if not p.verified_at or now_utc() - p.verified_at > VOID_WINDOW:
+        return "A payment can only be undone within 24 hours. To fix dates, use \"Change paid-till date\"."
+    if (later := _later_period(p)) is not None:
+        r = db.scalar(select(Payment.receipt_no).where(Payment.membership_id == later.id)) if db else None
+        return f"Undo the later renewal first{f' ({r})' if r else ''}."
+    return None
+
+
+def void_payment(db: Session, p: Payment, owner, reason: str) -> None:
+    """A payment recorded by mistake: kept, marked void, its period cancelled. The receipt number is never
+    reused. The transaction ID is freed (kept in the note and the audit row) so it can be recorded again."""
+    if (why := void_blocker(p, db)) is not None:
+        raise HTTPException(409, why)
+    from .device import sync_member  # device imports services
+    ms = p.membership
+    before = {"status": p.status, "amount": p.amount, "method": p.method, "utr": p.utr, "receipt_no": p.receipt_no,
+              "from": ms.start_date if ms else None, "to": ms.end_date if ms else None}
+    utr = p.utr
+    p.status, p.voided_at, p.voided_by, p.void_reason = "void", now_utc(), owner.id, reason
+    p.utr = None
+    p.note = (f"Recorded by mistake: {reason}" + (f" (UTR {utr})" if utr else ""))[:300]
+    if ms is not None:
+        ms.status = "cancelled"
+    db.flush()
+    db.refresh(p.member)
+    sync_member(db, p.member)
+    audit(db, owner, "payment_void", "payment", p.id, before,
+          {"status": "void", "paid_till": member_status(p.member)["end_date"]}, reason)
 
 
 # ---- rotating check-in token shown on the gym's kiosk screen ----

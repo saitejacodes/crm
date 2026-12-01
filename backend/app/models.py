@@ -100,6 +100,8 @@ class Plan(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(80))
     duration_days: Mapped[int] = mapped_column(Integer)
+    # when set, the plan runs in calendar months (15 Jan -> 14 Feb) and duration_days is only for sorting
+    duration_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
     price: Mapped[int] = mapped_column(Integer)  # rupees
     description: Mapped[str | None] = mapped_column(String(300), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -129,7 +131,8 @@ class Membership(Base):
 
 
 class Payment(Base):
-    """status: pending (member submitted UTR), verified, rejected. method: upi | cash."""
+    """status: pending (member submitted UTR), verified, rejected, void (recorded by mistake; never deleted).
+    method: upi | cash. source: desk | join (QR form) | member_upi (member paid in the app)."""
     __tablename__ = "payments"
     id: Mapped[int] = mapped_column(primary_key=True)
     member_id: Mapped[int] = mapped_column(ForeignKey("members.id"), index=True)
@@ -142,10 +145,15 @@ class Payment(Base):
     receipt_no: Mapped[str | None] = mapped_column(String(30), nullable=True, unique=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
     verified_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
+    source: Mapped[str] = mapped_column(String(10), default="desk", server_default="desk")
+    voided_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    voided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_payments_voided_by_users"), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     member: Mapped[Member] = relationship()
     membership: Mapped[Membership | None] = relationship()
+    recorded_by: Mapped["User | None"] = relationship(foreign_keys=[verified_by])
 
 
 class Attendance(Base):

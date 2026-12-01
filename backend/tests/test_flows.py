@@ -1,7 +1,11 @@
-from datetime import timedelta
+from datetime import date, timedelta
+from types import SimpleNamespace
 
-from app.services import checkin_token, today_local
+from app.services import checkin_token, plan_end, today_local
 from conftest import login
+
+
+MONTH, QUARTER = SimpleNamespace(duration_months=1, duration_days=30), SimpleNamespace(duration_months=3, duration_days=90)
 
 
 def plan_id(client, h, name="Monthly"):
@@ -35,7 +39,7 @@ def test_new_member_with_desk_payment_is_active(client, owner):
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
     assert m["code"] == "M0001"
     assert m["status"] == "active"
-    assert m["end_date"] == str(today_local() + timedelta(days=29))
+    assert m["end_date"] == str(plan_end(MONTH, today_local()))
     pays = client.get(f"/api/members/{m['id']}/payments", headers=owner).json()
     assert pays[0]["status"] == "verified" and pays[0]["receipt_no"].startswith("R")
 
@@ -67,9 +71,10 @@ def test_renewal_stacks_after_current_period(client, owner):
     assert r.status_code == 201, r.text
     mss = client.get(f"/api/members/{m['id']}/memberships", headers=owner).json()
     newest, first = mss[0], mss[1]
-    assert newest["start_date"] == str(today_local() + timedelta(days=30))
-    assert newest["end_date"] == str(today_local() + timedelta(days=30 + 89))
-    assert first["end_date"] == str(today_local() + timedelta(days=29))
+    first_end = plan_end(MONTH, today_local())
+    assert first["end_date"] == str(first_end)
+    assert newest["start_date"] == str(first_end + timedelta(days=1))
+    assert newest["end_date"] == str(plan_end(QUARTER, first_end + timedelta(days=1)))
     # status reflects the full stacked period
     assert client.get(f"/api/members/{m['id']}", headers=owner).json()["end_date"] == newest["end_date"]
 
@@ -95,7 +100,7 @@ def test_member_upi_flow_verify(client, owner, member_app):
     r = client.post(f"/api/payments/{pay['id']}/verify", headers=owner)
     assert r.status_code == 200 and r.json()["status"] == "verified"
     me = client.get("/api/me", headers=mh).json()
-    assert me["status"] == "active" and me["days_left"] == 29
+    assert me["status"] == "active" and me["days_left"] == (plan_end(MONTH, today_local()) - today_local()).days
     # can't verify twice
     assert client.post(f"/api/payments/{pay['id']}/verify", headers=owner).status_code == 400
     assert m["id"] == me["id"]
@@ -238,7 +243,8 @@ def _shift_memberships(member_id, days):
 
 def test_expiring_expired_and_lapsed_renewal(client, owner):
     m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
-    _shift_memberships(m["id"], -25)  # 4 days left
+    left = (date.fromisoformat(m["end_date"]) - today_local()).days
+    _shift_memberships(m["id"], -(left - 4))  # 4 days left
     got = client.get(f"/api/members/{m['id']}", headers=owner).json()
     assert got["status"] == "expiring" and got["days_left"] == 4
     assert [x["id"] for x in client.get("/api/dashboard", headers=owner).json()["expiring"]] == [m["id"]]
@@ -251,5 +257,5 @@ def test_expiring_expired_and_lapsed_renewal(client, owner):
     # renewing a lapsed member starts from today, not from the old end date
     client.post(f"/api/members/{m['id']}/payments", headers=owner, json={"plan_id": plan_id(client, owner), "method": "cash"})
     got = client.get(f"/api/members/{m['id']}", headers=owner).json()
-    assert got["status"] == "active" and got["end_date"] == str(today_local() + timedelta(days=29))
+    assert got["status"] == "active" and got["end_date"] == str(plan_end(MONTH, today_local()))
     assert client.post(f"/api/attendance/manual/{m['id']}", headers=owner).status_code == 200

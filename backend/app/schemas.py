@@ -106,14 +106,25 @@ class PasswordChange(BaseModel):
 
 
 class PlanIn(BaseModel):
+    """Length is calendar months (1 month = 15 Jan to 14 Feb) or, for short plans like a trial, days."""
     name: str = Field(max_length=80)
-    duration_days: int = Field(gt=0, le=3660)
+    duration_days: int | None = Field(default=None, gt=0, le=3660)
+    duration_months: int | None = Field(default=None, ge=1, le=36)
     price: int = Field(ge=0, le=10_00_000)
     description: str | None = Field(default=None, max_length=300)
     is_active: bool = True
 
     _n = field_validator("name")(_name)
     _d = field_validator("description")(_text)
+
+    @model_validator(mode="after")
+    def _length(self):
+        if self.duration_months:
+            # kept roughly in step so lists still sort shortest first
+            self.duration_days = 365 * (self.duration_months // 12) + 30 * (self.duration_months % 12)
+        elif not self.duration_days:
+            raise ValueError("set the plan length in months or days")
+        return self
 
 
 class PlanOut(PlanIn):
@@ -228,6 +239,12 @@ class PaymentOut(BaseModel):
     discount_note: str | None = None
     created_at: datetime | None
     verified_at: datetime | None
+    source: str = "desk"
+    period_start: date | None = None
+    period_end: date | None = None
+    can_void: bool = False
+    void_reason: str | None = None
+    voided_at: datetime | None = None
 
 
 class DeskPaymentIn(BaseModel):
@@ -241,9 +258,52 @@ class DeskPaymentIn(BaseModel):
     amount: int | None = Field(default=None, ge=0)
     discount_reason: str | None = Field(default=None, max_length=120)
     note: str | None = Field(default=None, max_length=300)
+    from_old_end: bool = False  # owner only: a lapsed member's plan counts from their old end date
 
     _u = field_validator("utr", mode="before")(_utr)
     _t = field_validator("discount_reason", "note")(_text)
+
+    @model_validator(mode="after")
+    def _custom_needs_reason(self):
+        if self.amount is not None and len((self.discount_reason or "").strip()) < 3:
+            raise ValueError("write why you are giving a different price (at least 3 letters)")
+        return self
+
+
+class VoidIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=200)
+    _r = field_validator("reason")(_text)
+
+
+class PaymentSummaryOut(BaseModel):
+    total: int
+    upi: int
+    cash: int
+    discounts: int
+    count: int
+    cash_today: int
+
+
+class ReceiptOut(BaseModel):
+    receipt_no: str
+    status: str
+    gym_name: str
+    gym_address: str | None
+    gym_phone: str | None
+    member_name: str
+    member_code: str
+    plan_name: str | None
+    period_start: date | None
+    period_end: date | None
+    list_price: int | None
+    discount: int
+    offer_name: str | None
+    custom_reason: str | None
+    amount: int
+    method: str
+    utr: str | None
+    paid_at: datetime | None
+    void_reason: str | None
 
 
 class UpiSubmitIn(BaseModel):
@@ -362,6 +422,9 @@ class QuoteOut(BaseModel):
     plan_id: int
     plan_name: str
     duration_days: int
+    duration_months: int | None = None
+    start_date: date | None = None  # when the period would run, worked out on the server
+    end_date: date | None = None
     list_price: int
     discount: int
     price: int
@@ -511,8 +574,8 @@ class JoinApproveIn(BaseModel):
 
     @model_validator(mode="after")
     def _custom_needs_reason(self):
-        if self.custom_amount is not None and not self.reason:
-            raise ValueError("write why you are giving a custom price")
+        if self.custom_amount is not None and len((self.reason or "").strip()) < 3:
+            raise ValueError("write why you are giving a different price (at least 3 letters)")
         return self
 
 

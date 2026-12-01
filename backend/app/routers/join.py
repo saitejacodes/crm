@@ -17,7 +17,7 @@ from ..schemas import DeskPaymentIn, JoinApproveIn, JoinRejectIn, JoinSubmitIn
 from ..serializers import member_out
 from ..services import (
     JOIN_TTL, add_member, new_join_token as new_key, audit, current_terms, get_gym, hash_token, join_state, member_status, new_join_token,
-    now_utc, require_found, to_local, today_local,
+    now_utc, plan_end, require_found, to_local, today_local,
 )
 
 router = APIRouter(tags=["join by QR"])
@@ -108,7 +108,8 @@ def _form_info(db: Session) -> dict:
     plans = []
     for p in db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.duration_days)):
         q = quote(db, p, None, t)
-        plans.append({"id": p.id, "name": p.name, "duration_days": p.duration_days, "price": p.price,
+        plans.append({"id": p.id, "name": p.name, "duration_days": p.duration_days,
+                      "duration_months": p.duration_months, "price": p.price,
                       "offer_price": q.price if q.price != p.price else None, "offer_name": q.offer_name})
     terms = current_terms(db)
     return {"gym_name": gym.gym_name, "logo": "/logo.png", "timings": gym.timings, "plans": plans,
@@ -174,7 +175,7 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
         raise HTTPException(400, "Pick a date in the last month.")
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
     renewed = body.renew_member_id is not None
-    if not renewed and start + timedelta(days=plan.duration_days - 1) < t:
+    if not renewed and plan_end(plan, start) < t:
         raise HTTPException(400, "From that date this plan would already be over. Pick a later start date.")
     if renewed:
         m = require_found(db.get(Member, body.renew_member_id), "Member")
@@ -199,7 +200,8 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
     utr = body.utr if "utr" in body.model_fields_set else (jr.utr if body.method == "upi" else None)
     pay = record_desk_payment(
         db, m, DeskPaymentIn(plan_id=plan.id, method=body.method, utr=utr, amount=body.custom_amount,
-                             discount_reason=body.reason), user, start=None if renewed else start)
+                             discount_reason=body.reason), user, start=None if renewed else start,
+        source="join")
     jr.status, jr.decided_by, jr.decided_at, jr.member_id = "approved", user.id, now_utc(), m.id
     db.flush()
     db.refresh(m)
