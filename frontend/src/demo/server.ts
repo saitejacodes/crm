@@ -711,6 +711,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       return { cannot_block: cannot, not_enrolled: notEn };
     }
     need(u, "owner");
+    if (b1 === "setup") return { host: "iclock.svfitness.example", port: 80, https: false, ready: true, production: false };
     if (b1 === "commands") {
       const m0 = db.members.find((m) => status(m).status === "active");
       db.refused ??= m0 ? [{ id: 900001, member_id: m0.id, what: "Add to machine", meaning: "The machine is full", attempts: 1, at: atStamp(Date.now() - 3 * 3600000) }] : [];

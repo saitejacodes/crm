@@ -1,0 +1,22 @@
+# Hourly safety net for the fingerprint machine: queues adds/removals the machine's own polls would also
+# queue (sync mode and Rule 3 apply as always). Vercel's free plan only runs its own crons once a day.
+# Needs repository variable APP_URL (https://...) and secret CRON_SECRET (same value as on the server).
+name: hourly machine check
+on:
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    if: ${{ vars.APP_URL != '' }}
+    timeout-minutes: 3
+    steps:
+      - name: Call /api/cron/sweep
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --max-time 60 --retry 2 --retry-delay 20 -X POST \
+            -H "Authorization: Bearer $CRON_SECRET" "$APP_URL/api/cron/sweep"

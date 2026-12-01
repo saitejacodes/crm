@@ -16,7 +16,8 @@ target_metadata = Base.metadata
 
 
 def _url() -> str:
-    return config.attributes.get("url") or settings.database_url
+    # migrations use the direct address when there is one (Neon's pooler can't hold migration locks)
+    return config.attributes.get("url") or settings.database_url_direct or settings.database_url
 
 
 def run_offline() -> None:

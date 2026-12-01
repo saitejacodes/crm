@@ -11,7 +11,7 @@ from conftest import login
 
 PUBLIC = {
     ("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/auth/refresh"), ("POST", "/api/auth/logout"),
-    ("POST", "/api/auth/recover"),
+    ("POST", "/api/auth/recover"), ("POST", "/api/cron/sweep"),  # guarded by CRON_SECRET, not a sign-in
 }
 
 

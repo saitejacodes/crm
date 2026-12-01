@@ -32,7 +32,7 @@ def ist(d: date, hh: int, mm: int) -> datetime:
 
 def test_production_refuses_unsafe_settings():
     good = {"ENV": "production", "DATABASE_URL": "postgresql://x", "JWT_SECRET": "f" * 64,
-            "CORS_ORIGINS": "https://gym.example.com"}
+            "CORS_ORIGINS": "https://gym.example.com", "PUBLIC_BASE_URL": "https://gym.example.com"}
     assert production_problems(Settings(good)) == []
     assert production_problems(Settings({**good, "JWT_SECRET": "dev-secret-change-me" + "x" * 20}))  # example value
     assert production_problems(Settings({**good, "JWT_SECRET": "short"}))
@@ -118,7 +118,8 @@ def test_startup_never_writes_to_the_database(tmp_path):
     if os.path.exists(db_file):
         os.remove(db_file)
     with TestClient(app) as c:  # runs the startup code
-        assert c.get("/api/health").json() == {"ok": True}
+        r = c.get("/api/health")  # health only reads: a database that was never set up says so
+        assert r.status_code == 503 and r.json()["schema"] == "not_set_up"
     engine.dispose()
     assert not os.path.exists(db_file) or inspect(create_engine(f"sqlite:///{db_file}")).get_table_names() == []
 

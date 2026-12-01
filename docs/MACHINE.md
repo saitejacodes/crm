@@ -106,7 +106,9 @@ The files there now are **samples, not from the gym**.
 
 ## HTTP or HTTPS
 
-Many of these machines can only send plain HTTP on port 80, and some can't send to a domain on HTTPS-only hosting. Prompt 9 deals with where the server runs and how the machine reaches it. Until then, the setup text on the Machine page shows the current site address.
+Many of these machines can only send plain HTTP on port 80. Vercel redirects all plain HTTP to HTTPS, and the machine won't follow that redirect. [DEPLOY.md, "The fingerprint machine"](DEPLOY.md#6-the-fingerprint-machine) has the three options: the machine uses HTTPS, a Cloudflare domain that accepts HTTP, or a small VPS.
+
+The Machine page shows the address to type into the machine. It comes from the server setting `PUBLIC_MACHINE_HOST` (and `PUBLIC_MACHINE_PORT`, `PUBLIC_MACHINE_HTTPS`). On a live server without that setting, the page says "Server address not set up yet. Ask Teja." instead of guessing.
 
 ## If the model has no ADMS / Cloud Server menu
 
@@ -127,8 +129,7 @@ Do this with one test member. You need the owner's phone and someone at the mach
 2. **Wi-Fi:** connect the machine to the gym Wi-Fi (or a LAN cable).
 3. **On the machine:** Menu → Comm → Cloud Server Setting (or ADMS):
    - Server address: the address shown on the Machine page;
-   - port 80;
-   - HTTPS off.
+   - port and HTTPS: as shown on the Machine page (usually port 80, HTTPS off).
 4. **In the app:** on Machine, "A machine with serial … is trying to connect" appears within a minute. Tap **Add this machine**.
 5. **Read users:** tap it and wait a minute. The count "N people on it" must match the machine's own user count (Menu → System Info).
 6. **Match people:** under "People on the machine", match each person to a member, or tap **Not a member** (staff, old members). The Go-live checklist shows what's left.

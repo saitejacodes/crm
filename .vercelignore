@@ -1,0 +1,7 @@
+.env
+*.db
+backups/
+backend/tests/
+frontend/node_modules/
+.claude/
+docs/

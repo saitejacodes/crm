@@ -59,7 +59,7 @@ export default function AddMemberSheet({ requestId, onClose }: { requestId?: num
 
 function QrStage({ onSubmitted }: { onSubmitted: (jr: JoinRequest) => void }) {
   const [tab, setTab] = useState<"scan" | "fill">("scan");
-  const [req, setReq] = useState<{ id: number; token: string; until: number } | null>(null);
+  const [req, setReq] = useState<{ id: number; token: string; url: string | null; until: number } | null>(null);
   const [now, setNow] = useState(Date.now());
   const [showLink, setShowLink] = useState(false);
   const [err, setErr] = useState("");
@@ -68,8 +68,8 @@ function QrStage({ onSubmitted }: { onSubmitted: (jr: JoinRequest) => void }) {
 
   const fresh = () => {
     setErr(""); setShowLink(false);
-    api<{ id: number; token: string; seconds_left: number }>("/api/join-requests", { method: "POST" })
-      .then((r) => setReq({ id: r.id, token: r.token, until: Date.now() + r.seconds_left * 1000 }))
+    api<{ id: number; token: string; url?: string | null; seconds_left: number }>("/api/join-requests", { method: "POST" })
+      .then((r) => setReq({ id: r.id, token: r.token, url: r.url ?? null, until: Date.now() + r.seconds_left * 1000 }))
       .catch((e) => setErr(e.message));
   };
   const started = useRef(false); // React's dev double-run must not make two QRs
@@ -91,7 +91,7 @@ function QrStage({ onSubmitted }: { onSubmitted: (jr: JoinRequest) => void }) {
     return () => { stop = true; window.clearInterval(t); };
   }, [req, live]);
 
-  const url = req ? joinUrl(req.token) : "";
+  const url = req ? req.url ?? joinUrl(req.token) : "";
 
   return (<>
     <Segmented label="How" value={tab} onChange={setTab} options={[{ value: "scan", label: "Scan to fill" }, { value: "fill", label: "Fill it myself" }]} />

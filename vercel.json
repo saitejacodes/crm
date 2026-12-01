@@ -1,0 +1,30 @@
+{
+  "framework": null,
+  "regions": [
+    "sin1"
+  ],
+  "installCommand": "cd frontend && npm ci",
+  "buildCommand": "cd frontend && npm run build",
+  "outputDirectory": "frontend/dist",
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{backend/app/**,backend/migrations/**,backend/alembic.ini}",
+      "excludeFiles": "{frontend/**,docs/**,scripts/**,.github/**,backend/tests/**}",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/iclock/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/((?!assets/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

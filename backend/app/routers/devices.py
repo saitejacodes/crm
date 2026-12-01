@@ -1,3 +1,4 @@
+import hmac
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from .. import device as dev
 from ..auth import STAFF, require
+from ..config import settings
 from ..db import get_db
 from ..models import Device, DeviceCommand, DeviceUser, Member, Membership, Punch, User
 from ..schemas import DeviceIn, DeviceOut, DeviceUserOut
@@ -97,6 +99,23 @@ async def devicecmd(request: Request, SN: str = Serial, db: Session = Depends(ge
     return _text("OK")
 
 
+# ---------- the hourly check, called by an outside timer (GitHub Actions; Vercel's free plan runs crons daily) ----------
+cron = APIRouter(prefix="/api/cron", tags=["fingerprint machine"])
+
+
+@cron.post("/sweep")
+def cron_sweep(request: Request, db: Session = Depends(get_db)):
+    """The same check the machine's own polls run every hour (sync mode and Rule 3 apply as always)."""
+    if not settings.cron_secret:
+        raise HTTPException(404, "Not Found")
+    given = request.headers.get("authorization", "")
+    if not hmac.compare_digest(given.encode(), f"Bearer {settings.cron_secret}".encode()):
+        raise HTTPException(401, "Wrong secret")
+    r = dev.sweep(db)
+    db.commit()
+    return {"ok": True, "result": r}
+
+
 # ---------- owner screens ----------
 router = APIRouter(prefix="/api/devices", tags=["fingerprint machine"])
 
@@ -104,6 +123,15 @@ router = APIRouter(prefix="/api/devices", tags=["fingerprint machine"])
 @router.get("", response_model=list[DeviceOut])
 def list_devices(_: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     return [dev.device_summary(db, d) for d in db.scalars(select(Device).order_by(Device.id))]
+
+
+@router.get("/setup")
+def machine_setup(_: User = Depends(require("owner"))):
+    """What to type into the machine's Cloud Server menu. Set by PUBLIC_MACHINE_HOST (see docs/DEPLOY.md):
+    the machine may need a different address from the website (plain HTTP on port 80)."""
+    return {"host": settings.public_machine_host or None, "port": settings.public_machine_port,
+            "https": settings.public_machine_https, "ready": bool(settings.public_machine_host),
+            "production": settings.is_production}
 
 
 @router.post("", response_model=DeviceOut, status_code=201)

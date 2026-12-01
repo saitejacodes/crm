@@ -30,6 +30,8 @@ services:
       OWNER_PASSWORD: ${OWNER_PASSWORD:-}
       OWNER_NAME: ${OWNER_NAME:-Gym Owner}
       CORS_ORIGINS: https://${DOMAIN}
+      PUBLIC_BASE_URL: https://${DOMAIN}
+      PUBLIC_MACHINE_HOST: ${PUBLIC_MACHINE_HOST:-${DOMAIN}}
       GYM_TIMEZONE: Asia/Kolkata
       GYM_NAME: ${GYM_NAME:-SV Fitness Gym}
       GYM_PHONE: ${GYM_PHONE:-}

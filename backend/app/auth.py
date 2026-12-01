@@ -17,6 +17,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
 from .config import settings
+from .ratelimit import client_ip
 from .db import get_db
 from .models import AuthSession, User, now_utc
 
@@ -146,7 +147,7 @@ def device_label(ua: str | None) -> str:
 
 def _client(request: Request) -> tuple[str | None, str | None]:
     ua = (request.headers.get("user-agent") or "")[:200] or None
-    ip = request.client.host[:45] if request.client else None
+    ip = client_ip(request)[:45] if request.client or settings.trusted_proxy_header else None
     return ua, ip
 
 

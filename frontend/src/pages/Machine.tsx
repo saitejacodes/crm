@@ -53,7 +53,9 @@ export default function Machine() {
   const [name, setName] = useState("Entrance");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const host = window.location.host;
+  const { data: setup, error: setupErr } = useApi<{ host: string | null; port: number; https: boolean; ready: boolean; production: boolean }>("/api/devices/setup");
+  // on a laptop with nothing set up, the machine can use this computer's address
+  const host = setup?.host ?? (setup?.production ? null : window.location.hostname);
 
   async function add(s: string) {
     setBusy(true); setErr("");
@@ -142,7 +144,9 @@ export default function Machine() {
             <ol className="mb-4 list-decimal space-y-1.5 pl-5 text-[15px]">
               <li>Connect the machine to the gym Wi-Fi or a LAN cable.</li>
               <li>On the machine: Menu, then Comm, then Cloud Server Setting (some models call it ADMS).</li>
-              <li>Server address: <code className="rounded bg-chalk px-1.5 py-0.5">{host}</code>, port 80, HTTPS off. (If the machine has an HTTPS option, port 443 with HTTPS on also works.)</li>
+              <li>{!setup ? (setupErr ? <strong className="text-[#a51f30]">Couldn't load the server address. Refresh the page.</strong> : "Server address: …") : host
+                ? <>Server address: <code className="rounded bg-chalk px-1.5 py-0.5">{host}</code>, port {setup.host ? setup.port : 8000}, HTTPS {setup.https ? "on" : "off"}.</>
+                : <strong className="text-[#a51f30]">Server address not set up yet. Ask Teja.</strong>}</li>
               <li>Find the serial number under Menu, System Info, Device Info, and enter it below.</li>
             </ol>
             <form onSubmit={(e: FormEvent) => { e.preventDefault(); add(serial); }} className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">

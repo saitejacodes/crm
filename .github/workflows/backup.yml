@@ -1,0 +1,37 @@
+# Daily encrypted database backup at 02:00 IST, kept 30 days as a workflow artifact.
+# Secrets: DATABASE_URL_DIRECT (Neon's direct address) and BACKUP_AGE_RECIPIENT (public age key).
+# The private key is never stored on GitHub. Restore steps: docs/DEPLOY.md, "Backups".
+name: daily backup
+on:
+  schedule:
+    - cron: "30 20 * * *"   # 20:30 UTC = 02:00 IST
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pg_dump 17 and age
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq postgresql-common age
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -yq postgresql-client-17
+      - name: Dump, compress, encrypt
+        id: dump
+        env:
+          DATABASE_URL_DIRECT: ${{ secrets.DATABASE_URL_DIRECT }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+        run: |
+          export PATH="/usr/lib/postgresql/17/bin:$PATH"
+          f=$(scripts/backup.sh backups)
+          echo "file=$f" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gym-backup-${{ github.run_id }}
+          path: ${{ steps.dump.outputs.file }}
+          retention-days: 30
+          if-no-files-found: error

@@ -17,12 +17,13 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select
+from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy.pool import NullPool
 from sqlalchemy.orm import Session
 
 from .auth import end_all_sessions, hash_password, password_problem
 from .config import settings
-from .db import engine
+from .db import engine, migration_url
 from .models import IclockLog, Plan, User
 from .services import ensure_gym
 
@@ -45,6 +46,8 @@ def alembic_config(connection=None) -> Config:
 def migrate(target: str = "head", bind=None) -> None:
     """Upgrade the schema. A database made by the old create_all (tables but no alembic_version) is
     first marked as the baseline, so nothing is re-created and no data is touched."""
+    if bind is None and settings.database_url_direct:
+        bind = create_engine(migration_url(), poolclass=NullPool)  # Neon: straight to the database, not the pooler
     with (bind or engine).begin() as conn:
         tables = set(inspect(conn).get_table_names())
         cfg = alembic_config(conn)
@@ -184,15 +187,26 @@ def cmd_iclock_log(out: str | None, keep_names: bool = False) -> None:
         print(text, end="")
 
 
+def cmd_summary() -> None:
+    """Row counts and money totals, to compare a restored backup with the live database."""
+    from sqlalchemy import func
+
+    from .models import Payment
+    with Session(engine) as db:
+        for t in ("members", "memberships", "payments", "attendance", "users", "punches", "device_users", "finger_templates"):
+            print(f"{t}: {db.execute(text(f'SELECT COUNT(*) FROM {t}')).scalar()}")
+        print("verified payments total:", db.scalar(select(func.coalesce(func.sum(Payment.amount), 0)).where(Payment.status == "verified")))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n")[0])
-    p.add_argument("command", choices=["init", "migrate", "create-owner", "reset-owner-password", "iclock-log"])
+    p.add_argument("command", choices=["init", "migrate", "create-owner", "reset-owner-password", "iclock-log", "summary"])
     p.add_argument("--out", help="iclock-log: file to write")
     p.add_argument("--keep-names", action="store_true", help="iclock-log: keep real names and machine IDs (never commit that file)")
     args = p.parse_args(argv)
     {"init": init, "migrate": lambda: migrate(), "create-owner": cmd_create_owner,
      "reset-owner-password": cmd_reset_owner_password,
-     "iclock-log": lambda: cmd_iclock_log(args.out, args.keep_names)}[args.command]()
+     "iclock-log": lambda: cmd_iclock_log(args.out, args.keep_names), "summary": cmd_summary}[args.command]()
 
 
 if __name__ == "__main__":

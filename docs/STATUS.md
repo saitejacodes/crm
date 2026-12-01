@@ -15,10 +15,55 @@
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
 | 7. Login | Done, checker fixes in | `f0f2157`, `18d9d3f` |
-| 8. Machine hardening | Done, checker fixes in | `1fc061e`, (this commit) |
-| 9. Hosting prep | Next | — |
+| 8. Machine hardening | Done, checker fixes in | `1fc061e`, `4298b7b` |
+| 9. Hosting prep | Done, checker fixes in | (this commit) |
+| 10. Final check | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 9 report: ready to go live on Neon + Vercel
+
+Nothing was created, bought, deployed or migrated: no Neon or Vercel account was touched. This prompt prepares the code, the settings and the steps. **`docs/DEPLOY.md`** is the step-by-step for going live.
+
+### What changed
+- **Database (Neon):**
+  - The app uses Neon's pooled address. Migrations, `manage init` and backups use the direct one (`DATABASE_URL_DIRECT`).
+  - On Vercel there is no connection pool in the app (Neon's pooler does it); elsewhere a small one.
+  - A sleeping Neon database gets 10 seconds to wake.
+  - `postgres://` addresses from Neon or Supabase work as pasted.
+- **Refuses to start** with: a pooled address used for migrations, a Neon address without `sslmode=require`, a direct address on Vercel, no proxy header on Vercel, a non-https `PUBLIC_BASE_URL` in production, a machine address like `http://...`, or a short `CRON_SECRET`.
+- **One address setting:** `PUBLIC_BASE_URL` sets CORS and the QR join link. Changing the domain later is one setting.
+- **Sign-in limits behind Vercel** count each visitor's real address (`TRUSTED_PROXY_HEADER=x-real-ip`). A header is only trusted when named, since anyone can send one.
+- **Health check:** `/api/health` checks the database and that it is migrated to this code. "behind" or "not set up" give a 503, so an uptime monitor catches a deploy that skipped the migration.
+- **Vercel files:** `vercel.json` (Singapore, `/api` and `/iclock` to one Python function, the rest to the web app), `api/index.py`, `requirements.txt`, `.python-version`, `.vercelignore`.
+- **Machine address:** the Machine page shows the address to type into the machine, from `PUBLIC_MACHINE_HOST`. On a live server without it, the page says "Server address not set up yet. Ask Teja." instead of guessing. The three ways to connect an HTTP-only machine are in DEPLOY.md.
+- **Hourly check:** `POST /api/cron/sweep`, protected by `CRON_SECRET` (off without it), called hourly by `.github/workflows/cron-sweep.yml`. Sync mode and Rule 3 apply as always.
+- **Backups:** `.github/workflows/backup.yml` runs daily at 02:00 IST: `pg_dump`, gzip, encrypted with an `age` public key, kept 30 days. `scripts/restore_drill.sh` restores into an empty test database and refuses production or a database that has tables. `python -m app.manage summary` prints counts and the money total to compare.
+
+### How it was tested
+- `tests/test_hosting.py`, 9 tests: settings checks, no pool on Vercel, direct URL for migrations, proxy header, cron secret (404 off, 401 wrong, a sign-in is not the secret), health, join link and machine address from settings, Vercel routes, restore drill refusing production.
+- Backup and restore drill on a local Postgres 17: backup, restore into an empty database, counts match. A second restore into the same database is refused, a tiny dump is refused and nothing is kept. `age` was replaced by a pass-through for this test; the real encryption runs on GitHub.
+- Full suite on SQLite and Postgres; frontend type check and build; demo build.
+- **Not tested:** a real Vercel deploy, Neon, GitHub Actions runs, Cloudflare. Those need the accounts (questions 87–93). DEPLOY.md has a Preview check to do first. Loading the app for a cold start took 0.8 s on a laptop; not measured on Vercel.
+
+### Checker fixes (after the review)
+- **Neon's free plan isn't enough once the machine is on** (it polls every 10 s, so the database never sleeps). This is now a warning at the top of DEPLOY.md and question 93.
+- The Vercel function leaves out the web app's files, docs and tests (smaller, faster to start), and the project is pinned to "no framework" so Vercel's own detection can't change the routing.
+- **A Preview deploy refuses to start on the production database** (`PRODUCTION_DB_HOST`), since Vercel's form ticks every environment by default.
+- DEPLOY.md:
+  - With Cloudflare, only the machine's `iclock` address goes through it, so sign-in limits still see each visitor.
+  - The restore drill uses a new empty database (a Neon branch is a copy).
+  - Postgres 17, not 18; the order of first deploy; the port setting; the uptime check every 15 minutes; scheduled workflows start after merging to `main`.
+- A failed backup now stops at its own step with its own message.
+- The Machine page says so if it can't load the server address, and shows port 8000 on a laptop.
+- More tests: health "behind", "ahead", "not set up" and "down"; migrations on the direct address; the Vercel entry file imported for real; the Preview guard.
+
+### Notes
+- Vercel's free Hobby plan is for personal, non-commercial use. A paying gym should move to Vercel Pro or the VPS after the trial (question 92).
+- Sentry error reports and a weekly members CSV are not built (questions 90, 91).
+- Vercel accepts requests up to 4.5 MB. The machine's "Read users" upload for about 100 members is far below that.
 
 ---
 
@@ -685,6 +730,9 @@ Not changed:
   - The Machine page is owner only, so staff see none of it (no refused list, Retry or Test one member).
   - No alerts to staff or trainers about refused changes; the member app has no "you're on the machine" status.
 
+- Prompt 9:
+  - Nothing for staff, trainers or members: hosting is the same for everyone.
+
 ---
 
 ## What I need from you
@@ -802,3 +850,12 @@ Not changed:
 84. **Fake punches:** anyone who knows the machine's serial number could send made-up punches. Add a secret check later? (beyond the plan)
 85. **Refused adds:** when the machine keeps refusing to add a paid member, the app tries again by itself every hour. OK, or should it wait for your Retry?
 86. **Removals:** should the app only remove someone it has actually seen on the machine (after Read users)? That is safer, but people the app added itself would stay on the machine after their plan ends, until the next Read users.
+
+### From Prompt 9 (hosting)
+87. **Neon or Supabase:** Neon (recommended: 1 GB, wakes by itself, 6 hours of restore) or Supabase? Who makes the account, you or the owner?
+88. **How the machine connects:** depends on the model (question 2). If it only speaks plain HTTP, choose: (b1) buy the gym's domain and put it on Cloudflare (free, about ₹800 a year for the domain), or (b2) a small VPS (about ₹700 a month). DEPLOY.md section 6.
+89. **Where backups go:** now they are encrypted GitHub artifacts, kept 30 days. Is the repository private? Keep it like this, or copy them to Google Drive or Cloudflare R2? Who keeps the backup key?
+90. **Error reports:** add Sentry (free) for the server and the web app, with names and phone numbers removed? It needs an account. (in the plan, not built)
+91. **Weekly members list:** the plan says a weekly members CSV for the owner. A "Download members" button is easy; emailing it needs a mail service. Which one? (not built)
+92. **After the free trial:** Vercel Pro (about $20 a month) or the VPS (about ₹700 a month)? Who pays?
+93. **Neon's free hours run out:** the machine checks in every 10 seconds, so the database never sleeps. Neon's free plan would stop it around the middle of each month. Pay for Neon (usage-based), use the VPS (Postgres included, about ₹700 a month), or have the app tell the machine to check in less often (a change beyond the plan; changes would then reach the machine a few minutes later)? DEPLOY.md, "Before choosing Neon's free plan".

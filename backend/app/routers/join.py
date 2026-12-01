@@ -7,6 +7,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..auth import STAFF, require
+from ..config import settings
 from ..db import get_db
 from ..device import sync_mode
 from ..models import JoinRequest, Member, Payment, Plan, User
@@ -87,7 +88,10 @@ def create(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db))
     jr = JoinRequest(token_hash=h, created_by=user.id, created_at=now, expires_at=now + JOIN_TTL, status="open")
     db.add(jr)
     db.commit()
-    return {"id": jr.id, "token": token, "path": f"/join/{token}", "expires_at": jr.expires_at,
+    path = f"/join/{token}"
+    # the QR must open the real site, even when the owner made it on a preview or local address
+    url = settings.public_base_url + path if settings.public_base_url else None
+    return {"id": jr.id, "token": token, "path": path, "url": url, "expires_at": jr.expires_at,
             "seconds_left": _seconds_left(jr)}
 
 
