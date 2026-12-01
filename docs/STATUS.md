@@ -17,7 +17,7 @@
 | 7. Login | Done, checker fixes in | `f0f2157`, `18d9d3f` |
 | 8. Machine hardening | Done, checker fixes in | `1fc061e`, `4298b7b` |
 | 9. Hosting prep | Done, checker fixes in | `13cb3bc` |
-| 10. Final check | Done, checker fixes in | (this commit) |
+| 10. Final check | Done, checker fixes in | `e6a57e4` |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
 
@@ -839,6 +839,20 @@ Not changed:
 ---
 
 ## What I need from you
+
+**1 Dec 2026: Teja accepted the suggested defaults** for every question below that has one. The app already
+works that way, so nothing changed in the code. In particular:
+- keep building on this branch and merge to `main` at go-live (8);
+- start the machine on "Add paid members", removals only after two weeks (12);
+- calendar months (29); a 24-hour undo (30); no GST line (35); English messages by default (58); 30-day sign-in (70);
+- the security headers stay fully on (97).
+
+Not built, because nobody said yes: Sentry error reports (90), a weekly members list (91), eslint (94), slower machine
+check-ins (93), the screenshots in the owner guide (95).
+
+**Still open, they need real answers:** 1 (register), 2 (machine model), 3 (prices), 4 (address and phones),
+5 (Terms & Conditions), 9 (who else is on the machine), 81 (test member), 87 (Neon or Supabase), 88 (how the machine
+connects), 89 (backups and key), 92 (after the trial), 93 (Neon's free hours), 98 (real phones), 99 (day 15).
 
 **Needed before go-live:**
 
