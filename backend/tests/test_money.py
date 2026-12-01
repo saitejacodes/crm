@@ -337,3 +337,95 @@ def test_offer_use_excludes_void(client, owner):
     client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": "wrong member"})
     assert used() == 0
     assert Offer
+
+
+# ---------------- checker fixes ----------------
+
+def test_undo_stops_an_add_still_waiting_for_the_machine(client, owner):
+    """Wrong member: their add hasn't gone to the machine yet, so it must never go."""
+    from test_offers_device import add_read_machine
+    add_read_machine(client, owner)
+    set_sync_mode("full")
+    m = add_member(client, owner)
+    p = pay(client, owner, m["id"]).json()
+    with SessionLocal() as db:
+        assert db.scalar(select(DeviceCommand.status).where(DeviceCommand.command.like("DATA UPDATE USERINFO%"))) == "pending"
+    assert client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": "wrong member"}).status_code == 200
+    assert "USERINFO" not in device_cmds(client)
+    with SessionLocal() as db:
+        assert db.get(Member, m["id"]).device_enabled is None
+        assert db.scalar(select(DeviceCommand.return_code).where(DeviceCommand.command.like("DATA UPDATE USERINFO%"))) == "payment_undone"
+
+
+def test_undo_reason_cant_be_blank_and_old_note_is_kept(client, owner):
+    m = add_member(client, owner)
+    p = client.post(f"/api/members/{m['id']}/payments", headers=owner,
+                    json={"plan_id": plan_id(client, owner), "method": "cash", "note": "paid by brother"}).json()
+    assert client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": "     "}).status_code == 422
+    assert client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": " a  "}).status_code == 422
+    v = client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": "wrong member"}).json()
+    assert v["note"] == "Recorded by mistake: wrong member; paid by brother"
+    assert audits("payment_void")[0].before["note"] == "paid by brother"
+
+
+def test_undo_blocked_by_a_changed_paid_till_says_so(client, owner):
+    m = add_member(client, owner)
+    p = pay(client, owner, m["id"]).json()
+    with SessionLocal() as db:
+        plan = db.scalar(select(Plan).where(Plan.name == "Monthly"))
+        end = db.scalar(select(Membership.end_date).where(Membership.member_id == m["id"]))
+        db.add(Membership(member_id=m["id"], plan_id=plan.id, start_date=end + timedelta(days=1),
+                          end_date=end + timedelta(days=5), amount=0, status="active", source="adjustment"))
+        db.commit()
+    r = client.post(f"/api/payments/{p['id']}/void", headers=owner, json={"reason": "wrong member"})
+    assert r.status_code == 409 and "paid-till date was changed" in r.json()["detail"]
+
+
+def test_undone_rows_add_nothing_in_the_download(client, owner):
+    m = add_member(client, owner)
+    pay(client, owner, m["id"], method="upi", utr="UTR445566")
+    v = pay(client, owner, m["id"]).json()
+    client.post(f"/api/payments/{v['id']}/void", headers=owner, json={"reason": "twice"})
+    rows = client.get("/api/payments/export.csv", headers=owner).text.lstrip("﻿").splitlines()
+    undone = next(r for r in rows if "Recorded by mistake" in r)
+    assert ",,CASH," in undone and "1,000" in undone  # amount column empty, the amount in the status text
+
+
+def test_xlsx_keeps_real_dates(client, owner):
+    from openpyxl import load_workbook
+    m = add_member(client, owner, name="+91 Ravi")
+    pay(client, owner, m["id"])
+    ws = load_workbook(io.BytesIO(client.get("/api/payments/export.xlsx", headers=owner).content)).active
+    row = list(ws.iter_rows(values_only=True))[1]
+    assert row[4] == "+91 Ravi" and row[1].date() == T and row[6].date() == T
+
+
+def test_quotes_hide_a_backdated_plan_that_is_already_over(client, owner):
+    client.post("/api/plans", headers=owner, json={"name": "Day pass", "duration_days": 1, "price": 100})
+    q = {x["plan_name"]: x for x in client.get(f"/api/quotes?start={T - timedelta(days=3)}", headers=owner).json()}
+    assert q["Day pass"]["end_date"] is None and q["Monthly"]["end_date"] is not None
+
+
+def test_register_two_months_matches_a_two_month_plan(client, owner):
+    from app.importer import match_plan
+    two = client.post("/api/plans", headers=owner, json={"name": "Two months", "duration_months": 2, "price": 1900}).json()
+    with SessionLocal() as db:
+        assert match_plan("2 months", db.scalars(select(Plan)).all())[0] == two["id"]
+
+
+def test_migration_marks_waiting_upi_and_downgrade_keeps_custom_month_plans(tmp_path):
+    eng = create_engine(f"sqlite:///{tmp_path / 'w.db'}")
+    with eng.begin() as conn:
+        command.upgrade(manage.alembic_config(conn), "0005")
+        conn.execute(text("INSERT INTO users (id, name, phone, password_hash, role, is_active, created_at) VALUES "
+                          "(1, 'A', '9876500001', '!', 'member', 1, '2026-11-30 04:30:00')"))
+        conn.execute(text("INSERT INTO members (id, user_id, code, joined_on, device_pin, source) VALUES "
+                          "(1, 1, 'M0001', '2026-11-01', '1', 'desk')"))
+        conn.execute(text("INSERT INTO payments (id, member_id, amount, method, utr, status, created_at) "
+                          "VALUES (1, 1, 100, 'upi', 'UTR1234567', 'pending', '2026-11-30 04:30:00')"))
+        command.upgrade(manage.alembic_config(conn), "0006")
+        assert conn.execute(text("SELECT source FROM payments")).scalar() == "member_upi"
+        conn.execute(text("INSERT INTO plans (name, duration_days, duration_months, price, is_active) "
+                          "VALUES ('Two months', 60, 2, 1900, 1)"))
+        with pytest.raises(RuntimeError, match="aren't one of the 4 standard"):
+            command.downgrade(manage.alembic_config(conn), "0005")

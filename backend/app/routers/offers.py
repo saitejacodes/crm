@@ -84,6 +84,8 @@ def plan_quotes(member_id: int | None = None, code: str | None = None, start: da
             q = quote(db, p, member, today_local(), None)  # code not valid for this plan: show normal price
         try:
             s, e = next_period(db, member.id if member else None, p, start, from_old_end)
+            if e < today_local():
+                s = e = None  # a backdated start this plan can't cover: already over by today
         except HTTPException:
             s = e = None  # e.g. continuing from the old end date would already be over for this plan
         out.append(QuoteOut(plan_id=p.id, plan_name=p.name, duration_days=p.duration_days,

@@ -50,8 +50,8 @@ def upgrade() -> None:
     # where each payment came from: a member's own UPI (staff confirmed or rejected it), the first payment
     # of a member who joined by the QR form, otherwise the desk
     conn.execute(sa.text(
-        "UPDATE payments SET source = 'member_upi' WHERE id IN (SELECT entity_id FROM audit_log "
-        "WHERE entity = 'payment' AND action IN ('payment_verify', 'payment_reject'))"))
+        "UPDATE payments SET source = 'member_upi' WHERE status IN ('pending', 'rejected') OR id IN ("
+        "SELECT entity_id FROM audit_log WHERE entity = 'payment' AND action IN ('payment_verify', 'payment_reject'))"))
     conn.execute(sa.text(
         "UPDATE payments SET source = 'join' WHERE source = 'desk' AND id IN ("
         " SELECT MIN(p.id) FROM payments p JOIN members m ON m.id = p.member_id"
@@ -63,6 +63,11 @@ def downgrade() -> None:
     if conn.execute(sa.text("SELECT COUNT(*) FROM payments WHERE status = 'void'")).scalar():
         raise RuntimeError("Some payments were undone (marked 'recorded by mistake'). Going back would lose "
                            "that record, so this downgrade is refused.")
+    # a month plan the owner made (say 2 months) would silently turn into days
+    std = " OR ".join(f"(lower(name) = '{n}' AND duration_days = {d} AND duration_months = {m})" for n, d, m in STANDARD)
+    if conn.execute(sa.text(f"SELECT COUNT(*) FROM plans WHERE duration_months IS NOT NULL AND NOT ({std})")).scalar():
+        raise RuntimeError("Some plans run in months and aren't one of the 4 standard plans. Going back would "
+                           "change their length, so this downgrade is refused.")
     with op.batch_alter_table("payments") as b:
         b.drop_index("ix_payments_verified_at")
         b.drop_constraint("fk_payments_voided_by_users", type_="foreignkey")

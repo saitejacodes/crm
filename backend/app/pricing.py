@@ -65,7 +65,7 @@ def manual_quote(plan: Plan, amount: int, reason: str | None) -> Quote:
         raise HTTPException(400, "Amount can't be more than the plan price")
     d = plan.price - amount
     return Quote(plan_id=plan.id, list_price=plan.price, discount=d, price=amount,
-                 note=(reason or "Owner discount") if d else None)
+                 note=reason if d else None)
 
 
 def apply_quote(ms: Membership, q: Quote) -> None:

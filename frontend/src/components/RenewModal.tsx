@@ -28,8 +28,11 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
 
   useEffect(() => {
     let live = true;
+    setQuotes(null); // never show the old dates while the new ones load
     const qs = `/api/quotes?member_id=${member.id}${applied ? `&code=${encodeURIComponent(applied)}` : ""}${fromOld === "old" ? "&from_old_end=true" : ""}`;
-    api<Quote[]>(qs).then((q) => { if (live) { setQuotes(q); setPlanId((p) => p ?? q[0]?.plan_id ?? null); } }).catch((e) => setErr(e.message));
+    api<Quote[]>(qs)
+      .then((q) => { if (live) { setQuotes(q); setErr(""); setPlanId((p) => p ?? q[0]?.plan_id ?? null); } })
+      .catch((e) => { if (live) setErr(e.message); });
     return () => { live = false; };
   }, [member.id, applied, fromOld]);
 

@@ -315,12 +315,13 @@ function ApproveStage({ jr, stale, onApproved, onRejected, onStale }:
           <Field label="Why (needed)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={120} placeholder="e.g. student, family of member" /></Field>
         </div>
       )}
-      {q && <p className="tabular text-lg"><strong>Valid till {fmtDate(till)}</strong> · {inr(price)}</p>}
+      {q && (till ? <p className="tabular text-lg"><strong>Valid till {fmtDate(till)}</strong> · {inr(price)}</p>
+        : <p className="text-[#a51f30]">From that start date this plan would already be over. Pick a later date or a longer plan.</p>)}
     </section>
 
     <ErrorText>{err}</ErrorText>
     {!rejecting ? (<>
-      <Button size="lg" busy={busy} disabled={!q || (custom && (amount === "" || reason.trim().length < 3))} onClick={approve}>{renewing ? `Renew ${first(renewing.name)}` : "Approve & add member"}</Button>
+      <Button size="lg" busy={busy} disabled={!q?.end_date || (custom && (amount === "" || reason.trim().length < 3))} onClick={approve}>{renewing ? `Renew ${first(renewing.name)}` : "Approve & add member"}</Button>
       <Button variant="ghost" className="w-full" onClick={() => setRejecting(true)}>Reject</Button>
     </>) : (
       <div className="space-y-3 rounded-xl border border-line bg-white p-4">

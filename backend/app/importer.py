@@ -244,7 +244,11 @@ def match_plan(raw, plans) -> tuple[int | None, str | None]:
             return p.id, p.name
     days = _PLAN_DAYS.get(n)
     if days is None and (m := re.fullmatch(r"(\d{1,2}) ?(m|mo|mon|month|months)", n)):
-        days = {1: 30, 3: 90, 6: 180, 12: 365}.get(int(m.group(1)))
+        months = int(m.group(1))
+        for p in plans:  # a month plan of that length first ("2 months" -> a 2-month plan)
+            if getattr(p, "duration_months", None) == months:
+                return p.id, p.name
+        days = {1: 30, 3: 90, 6: 180, 12: 365}.get(months)
     for p in plans:
         if days and p.duration_days == days:
             return p.id, p.name

@@ -271,8 +271,15 @@ class DeskPaymentIn(BaseModel):
 
 
 class VoidIn(BaseModel):
-    reason: str = Field(min_length=3, max_length=200)
-    _r = field_validator("reason")(_text)
+    reason: str = Field(max_length=200)
+
+    @field_validator("reason")
+    @classmethod
+    def _r(cls, v):
+        v = _text(v)
+        if len(v or "") < 3:
+            raise ValueError("write why (at least 3 letters)")
+        return v
 
 
 class PaymentSummaryOut(BaseModel):

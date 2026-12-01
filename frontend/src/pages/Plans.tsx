@@ -57,7 +57,7 @@ function PlanForm({ p, onClose, onSaved }: { p: Partial<Plan>; onClose: () => vo
         {unit === "months" && (<div className="space-y-1.5">
           <p className="text-sm font-medium">How many months</p>
           <Segmented label="How many months" value={months} onChange={setMonths}
-            options={["1", "2", "3", "6", "12"].map((n) => ({ value: n, label: n }))} />
+            options={[...new Set(["1", "2", "3", "6", "12", months])].sort((a, b) => Number(a) - Number(b)).map((n) => ({ value: n, label: n }))} />
         </div>)}
         <p className="text-[13px] text-muted">{unit === "months" ? "A month runs to the day before the same date: 15 Jan to 14 Feb." : "For short plans, like a 15-day trial."}</p>
         <div className="grid grid-cols-2 gap-3">

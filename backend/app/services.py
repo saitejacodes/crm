@@ -267,6 +267,8 @@ def void_blocker(p: Payment, db: Session | None = None) -> str | None:
     if not p.verified_at or now_utc() - p.verified_at > VOID_WINDOW:
         return "A payment can only be undone within 24 hours. To fix dates, use \"Change paid-till date\"."
     if (later := _later_period(p)) is not None:
+        if later.source in ("adjustment", "import"):
+            return "Their paid-till date was changed after this payment, so it can't be undone here."
         r = db.scalar(select(Payment.receipt_no).where(Payment.membership_id == later.id)) if db else None
         return f"Undo the later renewal first{f' ({r})' if r else ''}."
     return None
@@ -277,18 +279,21 @@ def void_payment(db: Session, p: Payment, owner, reason: str) -> None:
     reused. The transaction ID is freed (kept in the note and the audit row) so it can be recorded again."""
     if (why := void_blocker(p, db)) is not None:
         raise HTTPException(409, why)
-    from .device import sync_member  # device imports services
+    from .device import should_have_access, sync_member, withdraw_unsent_adds  # device imports services
     ms = p.membership
     before = {"status": p.status, "amount": p.amount, "method": p.method, "utr": p.utr, "receipt_no": p.receipt_no,
-              "from": ms.start_date if ms else None, "to": ms.end_date if ms else None}
+              "from": ms.start_date if ms else None, "to": ms.end_date if ms else None, "note": p.note}
     utr = p.utr
     p.status, p.voided_at, p.voided_by, p.void_reason = "void", now_utc(), owner.id, reason
     p.utr = None
-    p.note = (f"Recorded by mistake: {reason}" + (f" (UTR {utr})" if utr else ""))[:300]
+    # the old note stays; the mistake is added in front of it
+    p.note = "; ".join(x for x in (f"Recorded by mistake: {reason}" + (f" (UTR {utr})" if utr else ""), p.note) if x)[:300]
     if ms is not None:
         ms.status = "cancelled"
     db.flush()
     db.refresh(p.member)
+    if not should_have_access(p.member):
+        withdraw_unsent_adds(db, p.member)  # "wrong member": the add waiting for the machine must not go out
     sync_member(db, p.member)
     audit(db, owner, "payment_void", "payment", p.id, before,
           {"status": "void", "paid_till": member_status(p.member)["end_date"]}, reason)

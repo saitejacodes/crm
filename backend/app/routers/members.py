@@ -51,6 +51,8 @@ def _validate_trainer(db: Session, trainer_id: int | None):
 def record_desk_payment(db: Session, member: Member, body: DeskPaymentIn, staff: User,
                         start: date | None = None, source: str = "desk") -> Payment:
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
+    if member.id:  # one money change per member at a time (an undo running now can't leave a gap)
+        db.scalar(select(Member).where(Member.id == member.id).with_for_update())
     if body.from_old_end and staff.role != "owner":
         raise HTTPException(403, "Only the owner can count a plan from the old end date.")
     if member.id and db.scalar(select(Payment).where(Payment.member_id == member.id, Payment.status == "pending")):

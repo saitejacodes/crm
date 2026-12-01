@@ -196,6 +196,7 @@ function voidBlocker(p: PAY): string | null {
   if (ms && ms.status === "active" && ms.start_date) {
     const later = db.ms.filter((x) => x.member_id === p.member_id && x.status === "active" && x.id !== ms.id && x.start_date! > ms.start_date!)
       .sort((a, b) => a.start_date!.localeCompare(b.start_date!))[0];
+    if (later && (later.source === "adjustment" || later.source === "import")) return "Their paid-till date was changed after this payment, so it can't be undone here.";
     if (later) { const r = db.pays.find((x) => x.membership_id === later.id)?.receipt_no; return `Undo the later renewal first${r ? ` (${r})` : ""}.`; }
   }
   return null;
@@ -394,6 +395,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     return db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
       let r; try { r = quote(db, p, m, q.get("code")); } catch { r = quote(db, p, m, null); }
       let se: [string | null, string | null]; try { se = nextPeriod(m?.id ?? null, p, start, fromOld); } catch { se = [null, null]; }
+      if (se[1] && se[1] < today()) se = [null, null];  // a backdated start this plan can't cover
       return { plan_id: p.id, plan_name: p.name, duration_days: p.duration_days, duration_months: p.duration_months ?? null, start_date: se[0], end_date: se[1],
         list_price: p.price, discount: r.discount, price: r.price, offer_name: r.offer_name };
     });
@@ -480,12 +482,13 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
         const o = payOut(p), ms = db.ms.find((x) => x.id === p.membership_id), when = p.verified_at ?? p.created_at;
         const custom = !!ms && ms.discount > 0 && !ms.offer_id;
         if (p.status === "verified") total += p.amount;
+        const voided = p.status === "void";
         return [o.receipt_no, dmy(when), when.slice(11, 16), o.member_code, o.member_name, o.plan_name, dmy(ms?.start_date), dmy(ms?.end_date), o.list_price ?? o.amount,
-          o.discount, custom ? "" : o.discount_note, custom ? o.discount_note : "", o.amount, p.method.toUpperCase(), o.utr,
+          o.discount, custom ? "" : o.discount_note, custom ? o.discount_note : "", voided ? "" : o.amount, p.method.toUpperCase(), o.utr,
           { desk: "Desk", join: "QR form", member_upi: "Member app" }[o.source], db.users.find((x) => x.id === p.verified_by)?.name,
-          { verified: "Paid", void: "Recorded by mistake", pending: "Waiting", rejected: "Not received" }[p.status] ?? p.status].map(cell).join(",");
+          voided ? `Recorded by mistake (₹${p.amount.toLocaleString("en-IN")}): ${p.void_reason ?? ""}` : { verified: "Paid", pending: "Waiting", rejected: "Not received" }[p.status] ?? p.status].map(cell).join(",");
       });
-      return ["Receipt,Date,Time,Member code,Member,Plan,From,To,List price,Discount,Offer,Custom reason,Amount,Method,UTR,Source,Recorded by,Status"]
+      return ["\ufeffReceipt,Date,Time,Member code,Member,Plan,From,To,List price,Discount,Offer,Custom reason,Amount,Method,UTR,Source,Recorded by,Status"]
         .concat(rows, [`Total,,,,,,,,,,,,${total},,,,,`]).join("\n");
     }
     if (b1 === "summary") {
@@ -512,9 +515,13 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       const blocked = voidBlocker(p); if (blocked) fail(409, blocked);
       const ms = db.ms.find((x) => x.id === p.membership_id);
       const utr = p.utr;
-      Object.assign(p, { status: "void", voided_at: nowStamp(), void_reason: why, utr: null, note: `Recorded by mistake: ${why}${utr ? ` (UTR ${utr})` : ""}` });
+      Object.assign(p, { status: "void", voided_at: nowStamp(), void_reason: why, utr: null,
+        note: [`Recorded by mistake: ${why}${utr ? ` (UTR ${utr})` : ""}`, p.note].filter(Boolean).join("; ") });
       if (ms) ms.status = "cancelled";
-      syncDevice(memberById(p.member_id));
+      const vm = memberById(p.member_id);
+      // wrong member: an add the machine hasn't taken yet never goes out
+      if (!wantsAccess(vm) && !db.du.some((x) => x.member_id === vm.id)) vm.device_enabled = null;
+      syncDevice(vm);
       return payOut(p);
     }
     if (p.status !== "pending") fail(400, `Payment is already ${p.status}`);

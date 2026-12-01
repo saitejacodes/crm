@@ -110,6 +110,7 @@ def reject(payment_id: int, body: RejectIn, staff: User = Depends(require(*STAFF
 def void(payment_id: int, body: VoidIn, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
     """Recorded by mistake (wrong member, entered twice): within 24 hours, owner only, with a reason."""
     p = require_found(db.scalar(select(Payment).where(Payment.id == payment_id).with_for_update()), "Payment")
+    db.scalar(select(Member).where(Member.id == p.member_id).with_for_update())  # one money change per member at a time
     void_payment(db, p, owner, body.reason)
     db.commit()
     db.refresh(p)
@@ -158,12 +159,14 @@ def _rows(db: Session, status: str | None, start: date | None, end: date | None,
         custom = ms is not None and ms.discount and not ms.offer_id
         if p.status == "verified":
             total += p.amount
+        void = p.status == "void"  # listed, but its amount is left blank so adding up the column stays right
         yield [p.receipt_no, when.strftime("%d-%m-%Y"), when.strftime("%H:%M"), p.member.code, p.member.user.name,
                ms.plan.name if ms else None, _d(ms.start_date if ms else None), _d(ms.end_date if ms else None),
                ms.list_price if ms and ms.list_price is not None else p.amount, (ms.discount or 0) if ms else 0,
-               None if custom or not ms else ms.discount_note, ms.discount_note if custom else None, p.amount,
-               p.method.upper(), p.utr, SOURCE.get(p.source, p.source),
-               p.recorded_by.name if p.recorded_by else None, STATUS.get(p.status, p.status)]
+               None if custom or not ms else ms.discount_note, ms.discount_note if custom else None,
+               None if void else p.amount, p.method.upper(), p.utr, SOURCE.get(p.source, p.source),
+               p.recorded_by.name if p.recorded_by else None,
+               f"Recorded by mistake (₹{p.amount:,}): {p.void_reason or ''}".rstrip(": ") if void else STATUS.get(p.status, p.status)]
     # members brought in from the paper register: ₹0, shown so the books start complete, not counted
     if not method and (not status or "verified" in _statuses(status)):
         q = select(Member).options(selectinload(Member.user), selectinload(Member.memberships).selectinload(
@@ -191,7 +194,7 @@ def _name(start: date | None, end: date | None, ext: str) -> str:
 def export_csv(status: str | None = "verified,void", start: date | None = None, end: date | None = None,
                method: str | None = None, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
     buf = io.StringIO()
-    buf.write("﻿")  # tells Excel the file is UTF-8, so Telugu / Hindi names and ₹ show correctly
+    buf.write("\ufeff")  # tells Excel the file is UTF-8, so Telugu / Hindi names and ₹ show correctly
     w = csv.writer(buf)
     w.writerow(HEAD)
     for row in _rows(db, status, start, end, method):
@@ -213,8 +216,19 @@ def export_xlsx(status: str | None = "verified,void", start: date | None = None,
     for c in ws[1]:
         c.font = Font(bold=True)
     for row in _rows(db, status, start, end, method):
-        # numbers stay numbers so Excel can add them up; every text cell is defused
-        ws.append([x if isinstance(x, int) else (_cell(x) if x is not None else None) for x in row])
+        # numbers stay numbers and dates stay dates so Excel can add and sort them; text that starts with "="
+        # would become a formula in .xlsx, so only that is defused
+        out_row = []
+        for i, x in enumerate(row):
+            if isinstance(x, str) and HEAD[i] in ("Date", "From", "To") and len(x) == 10 and x[2] == "-":
+                x = date(int(x[6:]), int(x[3:5]), int(x[:2]))
+            elif isinstance(x, str) and x.startswith("="):
+                x = "'" + x
+            out_row.append(x)
+        ws.append(out_row)
+    for col in ("B", "G", "H"):
+        for c in ws[col][1:]:
+            c.number_format = "DD-MM-YYYY"
     ws[ws.max_row][0].font = Font(bold=True)
     ws.freeze_panes = "A2"
     for col, width in zip("ABCDEFGHIJKLMNOPQR", (14, 11, 7, 11, 22, 12, 11, 11, 10, 9, 16, 18, 9, 7, 16, 11, 14, 18)):

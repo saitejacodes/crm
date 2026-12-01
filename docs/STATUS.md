@@ -11,7 +11,7 @@
 | 1. Foundations | Done | `1f655af` |
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
-| 4. Renewals, receipts, money | Done (checker review next) | `b20f7d2` + screens |
+| 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, fixes commit |
 | 5. Simpler dashboard | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -77,6 +77,22 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 - The demo was reset (new version), so earlier demo changes are gone.
 - With months, renewals end 1–3 days differently from a 30-day paper register during the parallel run.
 - Someone who joins on the 31st moves to the 1st after their first month.
+- Migration 0006 tested up → down → up on a copy of the audit database: 8 members and 7 payments (₹20,500) unchanged; the 4 plans became 1/3/6/12 months.
+
+### Checker fixes (after the review)
+- **Undoing a "wrong member" payment now stops their machine add** if it hasn't gone to the machine yet. Nothing is deleted from the machine; an add that was already sent stays (the sync mode rules handle it).
+- **The reason for an undo can't be blank** (spaces don't count), and the payment's old note is kept, not overwritten.
+- **Migration 0006:** a member's UPI payment still waiting is marked as from the member app. Undoing the migration is refused if you made a month plan other than the 4 standard ones (it would change its length).
+- **Downloads:** an undone payment is listed with its Amount cell empty and "Recorded by mistake (₹1,000): why" in Status, so adding up the column in Excel stays right. The Excel file has real dates (they sort) and no stray apostrophes.
+- **Undo after "Change paid-till date"** now says "Their paid-till date was changed after this payment" instead of pointing to a renewal that doesn't exist.
+- **One money change per member at a time:** an undo and a renewal at the same moment can't leave a gap.
+- **Small fixes:**
+  - The renew screen never shows old dates while new ones load.
+  - The QR approve screen says when a backdated plan would already be over.
+  - The register importer matches "2 months" to a 2-month plan.
+  - The Plans form shows any month count.
+  - The demo download matches the real one.
+- **Tests:** 8 new tests (35 in `test_money.py`).
 
 ---
 
@@ -439,3 +455,7 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 37. **Week:** does "This week" start on Monday?
 38. **Excel:** should the download also list the members brought in from the register (₹0, not counted)? (Default: yes.)
 39. **Extras:** do you want any of these? An expense / cash-out entry, money corrections after 24 hours, a small thermal-printer layout, an end-of-day cash count.
+40. **Receipt numbers** restart every 1 April (R2604-00001). Is that what your accountant expects?
+41. **Charging more than the plan price:** do you ever add a joining/admission fee or personal training? Right now the app refuses an amount above the plan price.
+42. **Part payments:** do members ever pay part now and the rest later? There is no "balance due" yet.
+43. **Undone payments in Excel:** listed with the paid ones (amount left empty, what I built), on a separate sheet, or left out?

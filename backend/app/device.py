@@ -127,6 +127,24 @@ def cancel_member_commands(db: Session, member: Member) -> int:
     return len(rows)
 
 
+def withdraw_unsent_adds(db: Session, member: Member) -> int:
+    """A payment was undone and the member has no plan now: an add that hasn't gone to the machine yet must
+    never go. Only commands still waiting here are stopped (sent ones are already on the machine); nothing is
+    deleted. If the machine never confirmed them, they are marked as not on it."""
+    rows = db.scalars(select(DeviceCommand).where(
+        DeviceCommand.member_id == member.id, DeviceCommand.status == "pending",
+        DeviceCommand.command.like("DATA UPDATE USERINFO%"))).all()
+    for c in rows:
+        c.status, c.return_code = "failed", "payment_undone"
+    on_machine = db.scalar(select(DeviceUser.id).where(DeviceUser.member_id == member.id).limit(1)) is not None or \
+        db.scalar(select(DeviceCommand.id).where(
+            DeviceCommand.member_id == member.id, DeviceCommand.status.in_(("sent", "done")),
+            DeviceCommand.command.like("DATA UPDATE USERINFO%")).limit(1)) is not None
+    if rows and not on_machine:
+        member.device_enabled = None
+    return len(rows)
+
+
 def should_have_access(member: Member) -> bool:
     return member.user.is_active and member_status(member)["status"] in ("active", "expiring")
 
