@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type MemberStatus, type MsgKind, type Prepared } from "../api";
 import { useApi } from "../hooks";
-import { Button, Sheet, Spinner, statusText, useToast } from "../ui";
+import { Button, Sheet, Spinner, statusText } from "../ui";
 import { logOpened, remindedText, waHref } from "./RemindButton";
 
 interface RoundItem {
@@ -14,32 +14,37 @@ interface RoundItem {
  *  `query` is "kind=reminders" or "kind=offer&offer_id=3". */
 export default function ReminderRound({ query, title, offerId, onClose }:
   { query: string; title: string; offerId?: number; onClose: (changed: boolean) => void }) {
-  const toast = useToast();
   const { data, error, reload } = useApi<{ total: number; items: RoundItem[] }>(`/api/messages/round?${query}`);
   const [i, setI] = useState(0);
   const [asking, setAsking] = useState(false); // WhatsApp was opened; did they press send?
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(0);
   const [skipped, setSkipped] = useState(0);
-  const logged = useRef<Promise<{ id: number }> | null>(null);
-  const close = () => onClose(sent + skipped > 0);
+  const logged = useRef<Promise<{ id: number } | null> | null>(null);
+  const opened = useRef(false); // something was saved on the server, so Today must refresh
+  const [saveFailed, setSaveFailed] = useState<null | boolean>(null); // the answer that couldn't be saved
+  const close = () => onClose(opened.current || sent + skipped > 0);
+  const extra = offerId ? { offer_id: offerId } : {};
 
   function next(wasSent: boolean) {
     (wasSent ? setSent : setSkipped)((n) => n + 1);
     setAsking(false);
+    setSaveFailed(null);
     logged.current = null;
     setI((n) => n + 1);
   }
 
-  async function answer(wasSent: boolean) {
+  /** Save the answer, then move on. If it can't be saved, stay on this person with Retry. */
+  async function answer(wasSent: boolean, p: Prepared) {
     setBusy(true);
     try {
-      const row = await logged.current;
-      if (row) await api(`/api/messages/${row.id}/outcome`, { method: "POST", body: { status: wasSent ? "sent" : "skipped" } });
+      let row = await logged.current;
+      if (!row) { row = await logOpened(p, extra); logged.current = Promise.resolve(row); }
+      await api(`/api/messages/${row.id}/outcome`, { method: "POST", body: { status: wasSent ? "sent" : "skipped" } });
+      next(wasSent);
     } catch {
-      toast("Couldn't save that. Check your internet.");
+      setSaveFailed(wasSent);
     } finally { setBusy(false); }
-    next(wasSent);
   }
 
   if (!data) return <Sheet title={title} onClose={close}><Spinner error={error} retry={reload} rows={3} /></Sheet>;
@@ -79,12 +84,20 @@ export default function ReminderRound({ query, title, offerId, onClose }:
         <div className="whitespace-pre-wrap break-words rounded-xl bg-[#e7f6e9] px-4 py-3 text-[15px] leading-relaxed">{p.text}</div>
       )}
 
-      {asking ? (
+      {asking && saveFailed !== null ? (
+        <div className="space-y-2">
+          <p role="alert" className="rounded-[10px] bg-plate-red-soft px-4 py-3 text-[#a51f30]">Couldn't save "{saveFailed ? "Sent" : "Not sent"}". Check your internet.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <Button busy={busy} onClick={() => answer(saveFailed, p)}>Try again</Button>
+            <Button variant="line" disabled={busy} onClick={() => next(false)}>Move on</Button>
+          </div>
+        </div>
+      ) : asking ? (
         <div className="space-y-2">
           <p className="font-semibold">Did you press send in WhatsApp?</p>
           <div className="grid grid-cols-2 gap-2">
-            <Button busy={busy} onClick={() => answer(true)}>Sent ✓</Button>
-            <Button variant="line" disabled={busy} onClick={() => answer(false)}>Not sent</Button>
+            <Button busy={busy} onClick={() => answer(true, p)}>Sent ✓</Button>
+            <Button variant="line" disabled={busy} onClick={() => answer(false, p)}>Not sent</Button>
           </div>
         </div>
       ) : href ? (
@@ -92,8 +105,8 @@ export default function ReminderRound({ query, title, offerId, onClose }:
           <a href={href} target="_blank" rel="noopener"
             className="inline-flex min-h-[52px] items-center justify-center rounded-md bg-plate-blue px-4 font-semibold text-white hover:bg-plate-blue-dark hover:text-white"
             onClick={() => {
-              logged.current = logOpened(p, offerId ? { offer_id: offerId } : {});
-              logged.current.catch(() => toast("WhatsApp opened, but it wasn't saved in the history. Check your internet."));
+              opened.current = true;
+              logged.current = logOpened(p, extra).catch(() => null); // retried when they answer
               setAsking(true);
             }}>
             Open WhatsApp

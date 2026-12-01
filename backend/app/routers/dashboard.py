@@ -43,7 +43,9 @@ def _page(db: Session, gym, members: list, outs: list, offset: int, limit: int, 
     due = _renew_soon(outs)
     if hide_reminded:
         cutoff = today_local() - timedelta(days=msg.HIDE_DAYS)
-        due = [o for o in due if not (last.get(o.id) and to_local(last[o.id]).date() >= cutoff)]
+        # someone due again today always shows, even if reminded 2 days ago
+        due = [o for o in due if not (last.get(o.id) and to_local(last[o.id]).date() >= cutoff)
+               or (o.end_date and msg.is_due(o.end_date, last.get(o.id), gym))]
     reminders_due = sum(1 for o in outs if o.end_date and msg.is_due(o.end_date, last.get(o.id), gym))
     by_id = {m.id: m for m in members}
     templates, offers = msg.load_templates(db), msg.auto_offers(db)

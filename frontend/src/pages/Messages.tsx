@@ -49,6 +49,7 @@ function WhenPanel({ s, onSaved }: { s: MsgSettings; onSaved: (s: MsgSettings) =
     e.preventDefault();
     const b = days(before), a = days(after);
     if ([...b, ...a].some((n) => !Number.isInteger(n))) return setErr("Use numbers only, like 7, 3, 1.");
+    if (!b.length && !a.length && !window.confirm("With no days, nobody will be due a reminder. Save anyway?")) return;
     setBusy(true); setErr("");
     try { onSaved(await api<MsgSettings>("/api/messages/settings", { method: "PUT", body: { msg_lang: lang, remind_before: b, remind_after: a, upi_link: upi } })); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
@@ -88,16 +89,18 @@ function WordingPanel({ s, onChange }: { s: MsgSettings; onChange: (t: Tpl) => v
   const key = `${kind}/${lang}`;
   const body = drafts[key] ?? tpl.body;
   const [preview, setPreview] = useState("");
+  const [previewErr, setPreviewErr] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    let live = true; // a slow answer for older text must not overwrite a newer one
     const t = window.setTimeout(() => {
       api<{ text: string }>("/api/messages/preview", { method: "POST", body: { kind, lang, body } })
-        .then((r) => { setPreview(r.text); setErr(""); }, (e) => setErr((e as Error).message));
+        .then((r) => { if (live) { setPreview(r.text); setPreviewErr(""); } }, (e) => live && setPreviewErr((e as Error).message));
     }, 400);
-    return () => window.clearTimeout(t);
+    return () => { live = false; window.clearTimeout(t); };
   }, [kind, lang, body]);
 
   const setBody = (v: string) => setDrafts((d) => ({ ...d, [key]: v }));
@@ -148,7 +151,7 @@ function WordingPanel({ s, onChange }: { s: MsgSettings; onChange: (t: Tpl) => v
           <p className="mb-1.5 text-sm text-muted">How it looks for Ravi Kumar, ending in 3 days:</p>
           <div className="whitespace-pre-wrap break-words rounded-xl bg-[#e7f6e9] px-4 py-3 text-[15px] leading-relaxed">{preview || " "}</div>
         </div>
-        <ErrorText>{err}</ErrorText>
+        <ErrorText>{previewErr || err}</ErrorText>
         <div className="flex flex-wrap gap-2">
           <Button busy={busy} disabled={body === tpl.body} onClick={() => run("PUT")}>Save message</Button>
           {(!tpl.is_default || body !== tpl.default_body) && (

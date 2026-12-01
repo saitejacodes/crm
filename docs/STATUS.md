@@ -13,7 +13,7 @@
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
-| 6. WhatsApp | Done, checker review next | this commit |
+| 6. WhatsApp | Done, checker fixes in | `50072ea`, fixes commit |
 | 7. Login | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -60,6 +60,21 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 ### Notes
 - WhatsApp can't tell the app whether you pressed send. "Opened" is recorded the moment WhatsApp opens; Sent / Not sent is your answer in the round.
 - Old browsers' saved demo data has no messages; "Reset demo" shows the sample reminder.
+
+### Checker fixes (after the review)
+The checker found nothing that must be fixed. Fixed from its "should fix" list:
+- **Hide box:** someone reminded 2 days ago who is due again today now still shows with "Hide people reminded in the last 2 days" ticked (new test).
+- **Show 20 more** with the box ticked no longer skips people after you tap Remind on rows above.
+- **Reminder round:** if "Sent ✓" or "Not sent" can't be saved (no internet), the person stays on screen with "Couldn't save … Try again / Move on". A failed "WhatsApp opened" record is retried when you answer. Closing the round after opening WhatsApp refreshes Today.
+- **Message history:** a receipt message can only be recorded for that member's own receipt, and only for an offer that exists (new test).
+- **The "app" word check** now refuses only words that point to the members' app ("in the app", "our app", "gym app"). "Pay by any UPI app" and "UPI యాప్" are fine (new tests). Wording saved while the members' app was on falls back to the original when it's off (new test).
+- **Live preview** on WhatsApp messages: a slow, older answer can't overwrite a newer one, and preview errors are kept apart from save errors.
+- Also: Today's "Send today's reminders (N)" goes down when you tap Remind on a due row. A Remind button never opens the previous person's message while the next one loads, and "Can't reach the server" on it can be tapped to try again. "Tell members" is hidden on new-members-only offers (nobody can get them). The greyed WhatsApp icon on Members opens Edit details. Saving no reminder days asks first. Demo: month names, round order and the message checks match the server.
+
+Not changed:
+- Going back from migration 0008 refuses when messages were logged or wording edited, but drops members' WhatsApp language and changed reminder days without asking. Migration 0008 is already pushed, so I didn't edit it; going back is only for a failed deploy.
+- Reminders quote the member's own plan price even if that plan was switched off.
+- Unsaved edits on WhatsApp messages are lost if you leave the page.
 
 ---
 
@@ -597,3 +612,7 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 61. **Message history:** the full text of every message is kept forever. Delete after a year?
 62. **Last-day reminder:** there is none on the last day (0). Add 0 to "days before"?
 63. **Automatic sending later:** sending without tapping needs the WhatsApp Cloud API and a separate WhatsApp Business number (not your personal one), plus Meta-approved message wording. Do you want that later, and which number would it use?
+64. **No UPI ID yet:** the gym's UPI ID starts empty, and the default "before the end" message names it. Until it's added in Gym details, those reminders show "Add UPI ID first" instead of opening WhatsApp. OK, or should they leave the UPI part out?
+65. **Dates in Telugu and Hindi messages** show the month in English ("14 Dec 2026"). OK?
+66. **Offer rounds:** someone marked "Not sent" shows again the next time you tap "Tell members". OK?
+67. **Hide box:** I made people who are due again today always show, even with "Hide people reminded in the last 2 days" ticked. OK?

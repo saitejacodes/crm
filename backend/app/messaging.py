@@ -36,7 +36,9 @@ PLACEHOLDERS: dict[str, list[str]] = {
 ALL_WORDS = sorted({w for ws in PLACEHOLDERS.values() for w in ws})
 ONLY_IN = {w: next(k for k in KINDS if w in PLACEHOLDERS[k]) for w in ALL_WORDS}
 _WORD = re.compile(r"\{([a-z_]+)\}")
-_APP = re.compile(r"\bapp\b|యాప్|ऐप", re.IGNORECASE)
+# words that send people to the members' app (not "any UPI app"): refused while that app is off
+_APP = re.compile(r"\b(our|gym'?s?|members?'?|sv)\s+app\b|\b(in|on|through|via|use|open|download)\s+(the|our)\s+app\b"
+                  r"|మా\s*యాప్|జిమ్\s*యాప్|हमारे\s*ऐप|जिम\s*(के\s*)?ऐप", re.IGNORECASE)
 KIND_NAME = {"reminder_before": "before-the-end", "reminder_expired": "after-it-ended", "welcome": "welcome",
              "receipt": "receipt", "offer": "offer"}
 
@@ -172,6 +174,8 @@ def prepare(db: Session, gym: GymSettings, member: Member, kind: str, *, templat
                           offer_price=inr_digits(p.price - offer_discount(offer, p.price)))
         values["offer_name"] = offer.name
     body = templates.get((kind, lang)) or DEFAULTS[kind]["en"]
+    if not settings.member_app_enabled and _APP.search(body):
+        body = DEFAULTS[kind][lang]  # saved while the members' app was on; it's off now
     text = render(body, values)
     if kind == "offer" and offer is not None and offer.code:
         text += f"\nCode: {offer.code}"  # a coded offer only applies when they say the code

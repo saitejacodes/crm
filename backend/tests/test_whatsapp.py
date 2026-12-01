@@ -12,7 +12,7 @@ from sqlalchemy import create_engine, inspect, select, text
 from app import manage, messaging
 from app.config import Settings, production_problems, settings
 from app.db import SessionLocal
-from app.models import Member, MessageLog, Offer
+from app.models import Member, MessageLog, MessageTemplate, Offer
 from app.services import now_utc, today_local
 from test_dashboard import Count, dash, seed
 from test_flows import add_member, plan_id, set_upi
@@ -104,6 +104,36 @@ def test_link_encoding_telugu_emoji_newlines(client, owner):
 def test_template_validation(client, owner, body, why):
     r = client.put("/api/messages/templates/reminder_before/en", headers=owner, json={"body": body})
     assert r.status_code == 422 and why in r.json()["detail"], r.text
+
+
+@pytest.mark.parametrize("body", ["Pay by any UPI app to {upi_id}", "PhonePe/GPay app lo pay cheyandi",
+                                  "UPI యాప్ ద్వారా చెల్లించండి", "किसी भी UPI ऐप से भुगतान करें"])
+def test_upi_app_wording_is_fine(client, owner, body):
+    r = client.put("/api/messages/templates/reminder_before/en", headers=owner, json={"body": body})
+    assert r.status_code == 200, r.text
+
+
+def test_saved_app_wording_falls_back_when_app_is_off(client, owner):
+    set_upi(client, owner)
+    mid = add_member(client, owner, phone="9000000111", plan_id=plan_id(client, owner))["id"]
+    ends_in(mid, 3)
+    with SessionLocal() as db:
+        db.add(MessageTemplate(kind="reminder_before", lang="en", body="Renew in the app, {first_name}"))
+        db.commit()
+    assert "in the app" not in prep(client, owner, kind="reminder", member_id=mid)["text"]
+
+
+def test_log_checks_receipt_and_offer(client, owner):
+    pid = plan_id(client, owner)
+    a = add_member(client, owner, phone="9000000121", plan_id=pid)["id"]
+    b = add_member(client, owner, phone="9000000122", plan_id=pid)["id"]
+    rb = client.get(f"/api/members/{b}/payments", headers=owner).json()[0]["receipt_no"]
+    r = client.post("/api/messages/log", headers=owner, json={"member_id": a, "kind": "receipt", "text": "x", "receipt_no": rb})
+    assert r.status_code == 400 and "not this member" in r.json()["detail"]
+    r = client.post("/api/messages/log", headers=owner, json={"member_id": a, "kind": "offer", "text": "x", "offer_id": 999})
+    assert r.status_code == 404
+    r = client.post("/api/messages/log", headers=owner, json={"member_id": b, "kind": "receipt", "text": "x", "receipt_no": rb})
+    assert r.status_code == 201
 
 
 def test_app_word_allowed_when_member_app_is_on(client, owner, member_app):
@@ -250,17 +280,20 @@ def test_reminded_counts_in_gym_days(client, owner):
 def test_hide_reminded_toggle(client, owner):
     set_upi(client, owner)
     ids = []
-    for i, ago in enumerate((0, 2, 3)):
+    # (ends in, reminded days ago): today; 2 days ago and not due (next day is end-3); 3 days ago;
+    # 2 days ago but due again today (end-1), so it still shows
+    for i, (end, ago) in enumerate(((4, 0), (4, 2), (4, 3), (1, 2))):
         mid = add_member(client, owner, phone=f"90000002{i:02d}", plan_id=plan_id(client, owner))["id"]
-        ends_in(mid, 2)
+        ends_in(mid, end)
         log(client, owner, mid, at=now_utc() - timedelta(days=ago))
         ids.append(mid)
     full = dash(client, owner)
-    assert full["renew_soon_total"] == 3
+    assert full["renew_soon_total"] == 4
     hid = client.get("/api/dashboard?hide_reminded=true", headers=owner).json()
-    assert hid["renew_soon_total"] == 1 and [x["id"] for x in hid["renew_soon"]] == [ids[2]]
+    assert hid["renew_soon_total"] == 2 and {x["id"] for x in hid["renew_soon"]} == {ids[2], ids[3]}
+    assert next(x for x in hid["renew_soon"] if x["id"] == ids[3])["due_today"] is True
     more = client.get("/api/dashboard/renew-soon?hide_reminded=true&offset=0", headers=owner).json()
-    assert more["total"] == 1
+    assert more["total"] == 2
 
 
 # ---------------- rounds ----------------

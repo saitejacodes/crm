@@ -35,15 +35,21 @@ export default function WhatsAppButton({ prepared, query, label, onOpened, onLog
   const toast = useToast();
   const [p, setP] = useState<Prepared | null>(prepared ?? null);
   const [err, setErr] = useState("");
+  const [tries, setTries] = useState(0);
   useEffect(() => {
-    if (prepared) { setP(prepared); return; }
+    if (prepared) { setP(prepared); setErr(""); return; }
+    setP(null); setErr(""); // never open the previous member's message while the new one loads
     if (!query) return;
     let live = true;
     api<Prepared>(`/api/messages/prepare?${query}`).then((x) => live && setP(x)).catch((e) => live && setErr(e.message));
     return () => { live = false; };
-  }, [prepared, query]);
+  }, [prepared, query, tries]);
 
-  if (err) return <span className={`${BTN} cursor-not-allowed text-muted ${className}`} title={err}>{err}</span>;
+  if (err) return (
+    <button type="button" onClick={() => setTries((n) => n + 1)} className={`${BTN} text-muted ${className}`}>
+      {err} Tap to try again.
+    </button>
+  );
   if (!p) return <span className={`${BTN} text-muted ${className}`} aria-busy="true">Getting the message…</span>;
   if (p.problem === "phone") return <Link to={`/members/${p.member_id}?edit=1`} className={`${BTN} ${className}`}>Fix phone number</Link>;
   if (p.problem === "upi_id") return <Link to="/settings" className={`${BTN} ${className}`}>Add UPI ID first</Link>;

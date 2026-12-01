@@ -65,8 +65,8 @@ export default function Members() {
       {whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)
         ? <a href={whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)!} target="_blank" rel="noopener" aria-label={`WhatsApp ${m.name}`}
             className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#14663b] hover:bg-chalk"><Icon d={CHAT} /></a>
-        : <span role="img" aria-label="WhatsApp: mobile number looks wrong" title="Mobile number looks wrong"
-            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#b7bdb9]"><Icon d={CHAT} /></span>}
+        : <Link to={`/members/${m.id}?edit=1`} aria-label={`WhatsApp: ${m.name}'s mobile number looks wrong. Fix it.`} title="Mobile number looks wrong"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#b7bdb9] hover:bg-chalk"><Icon d={CHAT} /></Link>}
     </span>
   );
 

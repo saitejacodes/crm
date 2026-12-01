@@ -39,9 +39,11 @@ export default function Dashboard() {
   const { user } = useAuth();
   const owner = user?.role === "owner";
   const toast = useToast();
-  const [hide, setHide] = useState(() => localStorage.getItem("hide_reminded") === "1");
-  const { data, error, reload, setData } = useApi<Dash>(`/api/dashboard${hide ? "?hide_reminded=true" : ""}`);
+  const [hide, setHide] = useState(() => { try { return localStorage.getItem("hide_reminded") === "1"; } catch { return false; } });
+  const { data, error, reload: reloadDash, setData } = useApi<Dash>(`/api/dashboard${hide ? "?hide_reminded=true" : ""}`);
   const [round, setRound] = useState(false);
+  const [remindedHere] = useState(() => new Set<number>());
+  const reload = () => { remindedHere.clear(); reloadDash(); };
   // members paying UPI from their own phone: only fetched when the server says something waits
   const { data: pending, reload: reloadPending } = useApi<Payment[]>(data?.pending_payments ? "/api/payments?status=pending&limit=50" : null);
   const [adding, setAdding] = useState<true | number | false>(false); // true = new QR, number = a waiting form
@@ -63,7 +65,9 @@ export default function Dashboard() {
     if (!data) return;
     setMoreBusy(true);
     try {
-      const r = await api<{ items: RenewRow[]; total: number }>(`/api/dashboard/renew-soon?offset=${data.renew_soon.length}&limit=20${hide ? "&hide_reminded=true" : ""}`);
+      // with the box ticked, rows reminded on this screen have left the server's list but are still shown here
+      const offset = data.renew_soon.filter((x) => !(hide && remindedHere.has(x.id))).length;
+      const r = await api<{ items: RenewRow[]; total: number }>(`/api/dashboard/renew-soon?offset=${offset}&limit=20${hide ? "&hide_reminded=true" : ""}`);
       setData((d) => d && { ...d, renew_soon: [...d.renew_soon, ...r.items.filter((x) => !d.renew_soon.some((y) => y.id === x.id))], renew_soon_total: r.total });
     } catch (e) { toast((e as Error).message); } finally { setMoreBusy(false); }
   }
@@ -164,7 +168,7 @@ export default function Dashboard() {
       <Panel title="Renew soon" aside={`${data.renew_soon_total} ${data.renew_soon_total === 1 ? "person" : "people"}`} pad={false}>
         <label className="flex min-h-[48px] cursor-pointer items-center gap-3 border-b border-[#eceeea] bg-[#fafbf9] px-4 text-sm sm:px-5">
           <input type="checkbox" className="h-5 w-5" checked={hide}
-            onChange={(e) => { setHide(e.target.checked); localStorage.setItem("hide_reminded", e.target.checked ? "1" : "0"); }} />
+            onChange={(e) => { remindedHere.clear(); setHide(e.target.checked); try { localStorage.setItem("hide_reminded", e.target.checked ? "1" : "0"); } catch { /* private mode */ } }} />
           Hide people reminded in the last 2 days
         </label>
         {!data.renew_soon.length ? <Empty>{hide ? "Everyone due was reminded in the last 2 days." : "Nobody is due right now."}</Empty> : <>
@@ -182,8 +186,8 @@ export default function Dashboard() {
               </Link>
               <span className="flex gap-2">
                 <WhatsAppButton prepared={x.remind} label="Remind"
-                  onOpened={() => setData((d) => d && { ...d, renew_soon: d.renew_soon.map((y) => y.id === x.id
-                    ? { ...y, due_today: false, last_reminded_at: new Date().toISOString() } : y) })} />
+                  onOpened={() => { remindedHere.add(x.id); setData((d) => d && { ...d, reminders_due: d.reminders_due - (x.due_today ? 1 : 0),
+                    renew_soon: d.renew_soon.map((y) => y.id === x.id ? { ...y, due_today: false, last_reminded_at: new Date().toISOString() } : y) }); }} />
                 <Button size="sm" className="min-h-[44px]" onClick={() => setRenewing(x)}>Renew</Button>
               </span>
             </div>

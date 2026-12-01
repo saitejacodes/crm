@@ -226,7 +226,12 @@ def log_opened(body: LogIn, user: User = Depends(require(*STAFF)), db: Session =
     require_found(db.get(Member, body.member_id), "Member")
     pay_id = None
     if body.receipt_no:
-        pay_id = db.scalar(select(Payment.id).where(Payment.receipt_no == body.receipt_no))
+        pay = db.scalar(select(Payment).where(Payment.receipt_no == body.receipt_no))
+        if pay is None or pay.member_id != body.member_id:
+            raise HTTPException(400, "That receipt is not this member's.")
+        pay_id = pay.id
+    if body.offer_id is not None:
+        require_found(db.get(Offer, body.offer_id), "Offer")
     row = MessageLog(member_id=body.member_id, kind=body.kind, lang=body.lang, channel="wa_link", status="opened",
                      text=body.text, sent_by=user.id, opened_at=now_utc(), payment_id=pay_id, offer_id=body.offer_id)
     db.add(row)

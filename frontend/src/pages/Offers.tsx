@@ -85,7 +85,7 @@ export default function Offers() {
                   <div><dt className="inline text-muted">Who </dt><dd className="inline">{o.new_members_only ? "New members only" : "Everyone"}{o.code ? `, with code ${o.code}` : ", automatic"}</dd></div>
                   <div><dt className="inline text-muted">Used </dt><dd className="inline">{o.times_used} {o.times_used === 1 ? "time" : "times"}</dd></div>
                 </dl>
-                {o.state === "running" && (
+                {o.state === "running" && !o.new_members_only && (
                   <Button variant="line" className="min-h-[44px] w-full" onClick={() => setTelling(o)}>Tell members on WhatsApp</Button>
                 )}
                 <div className="mt-auto flex gap-2 pt-1">
