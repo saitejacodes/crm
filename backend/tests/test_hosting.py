@@ -150,3 +150,15 @@ def test_restore_drill_refuses_production():
                        env={"PATH": "/usr/bin:/bin", "DATABASE_URL": NEON_POOLED,
                             "RESTORE_URL": NEON_DIRECT, "AGE_KEY_FILE": "k"})
     assert r.returncode == 1 and "production" in r.stderr
+
+
+def test_vercel_sends_the_security_headers():
+    cfg = json.loads((ROOT / "vercel.json").read_text())
+    every = {h["key"]: h["value"] for h in next(x for x in cfg["headers"] if x["source"] == "/(.*)")["headers"]}
+    assert "frame-ancestors 'none'" in every["Content-Security-Policy"]
+    assert "script-src 'self';" in every["Content-Security-Policy"]
+    assert every["X-Content-Type-Options"] == "nosniff" and every["X-Frame-Options"] == "DENY"
+    assert every["Strict-Transport-Security"].startswith("max-age=")
+    assert every["Content-Security-Policy"] in (ROOT / "frontend" / "Caddyfile").read_text()  # same on the VPS
+    api = next(x for x in cfg["headers"] if x["source"] == "/api/(.*)")["headers"]
+    assert {"key": "Cache-Control", "value": "no-store"} in api

@@ -11,7 +11,7 @@ from app.main import app
 from app.models import AuditLog, DeviceCommand, JoinRequest, Member, Membership, Payment, User
 from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id
-from test_offers_device import SN, add_read_machine, device_cmds
+from test_offers_device import add_read_machine, device_cmds
 
 T = services.today_local()
 

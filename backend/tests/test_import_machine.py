@@ -496,3 +496,14 @@ def test_downgrade_refuses_to_lose_machine_and_audit_data(client, owner):
         with pytest.raises(RuntimeError, match="Can't undo migration 0003"):
             command.downgrade(manage.alembic_config(conn), "0002")
         conn.rollback()
+
+
+def test_a_birth_year_alone_doesnt_block_the_row(client, owner):
+    csv = _register(("Ravi Kumar", "9876543210", "", "Monthly", "31-12-2026", "", "1990"),
+                    header="Name,Mobile No,Machine ID,Package,Valid Till,Amount,DOB\n")
+    row = client.post("/api/import/check", headers=owner, json={"content_b64": b64(csv)}).json()["rows"][0]
+    assert row["errors"] == [] and any("Date of birth '1990'" in w for w in row["warnings"])
+    client.post("/api/import/commit", headers=owner, json={"content_b64": b64(csv)})
+    m = client.get("/api/members?q=Ravi", headers=owner).json()
+    m = m if isinstance(m, list) else m["items"]
+    assert "Born 1990" in (client.get(f"/api/members/{m[0]['id']}", headers=owner).json().get("notes") or "")

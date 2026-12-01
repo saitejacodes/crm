@@ -276,11 +276,17 @@ def parse_row(i: int, raw: dict, plans) -> Row:
         r.errors.append("Plan is missing")
     elif r.plan_id is None:
         r.errors.append(f"Plan '{raw.get('plan')}' doesn't match any plan. Use Monthly, Quarterly, Half-yearly or Yearly")
+    born_note = None
     for key, label in (("paid_till", "Paid till"), ("joined_on", "Joined on"), ("dob", "Date of birth")):
         try:
             d = parse_date(raw.get(key))
         except ValueError as e:
-            r.errors.append(f"{label}: {e}")
+            if key == "dob":  # optional, and registers often have only the year: keep the row, note what was written
+                raw_dob = str(raw.get(key)).strip()
+                r.warnings.append(f"Date of birth '{raw_dob}' isn't a full date. Kept in notes.")
+                born_note = f"Born {raw_dob} (from the register)"
+            else:
+                r.errors.append(f"{label}: {e}")
             continue
         if key == "paid_till":
             r.paid_till = d
@@ -306,7 +312,7 @@ def parse_row(i: int, raw: dict, plans) -> Row:
                 r.extra[col] = v
         except ValueError:
             r.warnings.append(f"{key.split('_')[0].title()} '{raw.get(key)}' is not a number, left blank")
-    notes = [x for x in (_text(raw.get("notes"), 500),) if x]
+    notes = [x for x in (_text(raw.get("notes"), 500), born_note) if x]
     try:
         if (amt := _int(raw.get("last_amount_paid"))) is not None:
             notes.append(f"Last paid ₹{amt} (from the register)")

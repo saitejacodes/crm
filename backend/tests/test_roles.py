@@ -81,3 +81,19 @@ def test_staff_never_gets_money(client, desk):
     for url in ("/api/payments/summary", "/api/payments/export.csv", "/api/payments/export.xlsx", "/api/audit"):
         for h in desk:
             assert client.get(url, headers=h).status_code == 403, url
+
+
+def test_every_signed_in_route_refuses_no_sign_in(client, member_app):
+    for m, p, w in routes():
+        if w == "public" or p.startswith("/api/public/"):
+            continue
+        r = client.request(m, re.sub(r"\{[^}]+\}", "1", p), json={})
+        assert r.status_code == 401, (m, p, r.status_code)
+
+
+def test_desk_routes_refuse_trainers(client, desk):
+    _, trainer = desk
+    for m, p, w in routes():
+        if w == ("owner", "staff"):
+            r = client.request(m, re.sub(r"\{[^}]+\}", "1", p), headers=trainer, json={})
+            assert r.status_code == 403, (m, p, r.status_code)

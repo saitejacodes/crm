@@ -16,10 +16,110 @@
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
 | 7. Login | Done, checker fixes in | `f0f2157`, `18d9d3f` |
 | 8. Machine hardening | Done, checker fixes in | `1fc061e`, `4298b7b` |
-| 9. Hosting prep | Done, checker fixes in | (this commit) |
-| 10. Final check | Next | — |
+| 9. Hosting prep | Done, checker fixes in | `13cb3bc` |
+| 10. Final check | Done, checker fixes in | (this commit) |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Final report (Prompt 10)
+
+### Where it stands
+The owner dashboard is built and tested, but **not live**: nothing is deployed, and it has never talked to the
+real machine. Going live needs your answers (below), then [GO_LIVE.md](GO_LIVE.md) step by step.
+
+**Done:**
+- **0** Audit of the old code.
+- **1** Safe database changes (migrations), gym-day dates, safe settings.
+- **2** Bringing in the paper register and the people already on the machine.
+- **3** New members by QR form, approved by the owner.
+- **4** Renewals, receipts, undo within 24 hours, money totals and Excel.
+- **5** Today: one screen for the day.
+- **6** WhatsApp reminders and the reminder round (sent by hand).
+- **7** Safer sign-in, devices list, recovery code.
+- **8** The machine: refused changes, retries, Test one member, debug log.
+- **9** Neon + Vercel setup, backups, DEPLOY.md.
+- **10** This check, OWNER_GUIDE.md, GO_LIVE.md.
+
+**Left before go-live:**
+- Your answers to questions 1 (register), 2 (machine model), 3 (prices), 4 (address and phones) and 87–93.
+- A Preview deploy, and the rehearsal with real phones (GO_LIVE.md).
+- The 15-minute check on the real machine (MACHINE.md), and confirming its error codes.
+
+### What was checked in Prompt 10
+- **Tests:** the full suite on SQLite and Postgres; the frontend type check and build; the demo build.
+- **Lint and audits:**
+  - ruff for real errors: 4 unused imports removed. The SQL it flags is built only from fixed table names.
+  - `pip-audit`: no known problems.
+  - `npm audit`: 0 problems.
+  - eslint isn't set up (question 94).
+- **Who can call what:** 110 API routes:
+  - 44 owner only, 31 owner and desk, 8 also trainers, 9 member app (off), 9 any signed-in user, 9 public (sign-in, health, the join form, the hourly check).
+  - New tests: every route that needs a sign-in refuses without one (the member-app routes tested with the member app on), and trainers can't reach desk routes.
+- **Security:**
+  - No raw HTML from user data; no SQL from user input.
+  - CSV downloads defuse formulas (`=`, `+`, `-`, `@`).
+  - Join links are long random tokens, stored hashed, valid about 20 minutes, with limits per network.
+  - The sign-in cookie is HttpOnly, SameSite and Secure.
+  - No secrets in the repository or the web bundle.
+  - **Added:** security headers on Vercel and Caddy:
+    - a strict Content-Security-Policy: only our own site, no framing;
+    - Permissions-Policy;
+    - `no-store` on `/api`.
+  - The built demo was clicked through with them on: no violations on Today, Members, Payments, Machine, the QR sheet or the join form.
+- **Data safety:**
+  - Members and payments are never deleted, only marked left, merged or undone.
+  - The only machine removal is the Rule 3 one, checked again just before it is sent.
+  - Migrations go up, down and up in the tests; 0003, 0004, 0006 and 0008 refuse to go down when that would lose data, on purpose.
+  - The backup and restore drill was run on a local Postgres 17 (Prompt 9).
+- **Rehearsal (local, not on real phones):**
+  - A messy 100-row register: Telugu and Hindi names, shared family phones, `31-02-2026`, `2026/13/01`, a missing name, `=SUM(…)`, "free" as an amount, duplicate machine IDs. Every bad row is named with its reason. The owner either fixes them, or saves the good rows and brings the red ones in later.
+  - **Changed:** a birth year alone ("1990") no longer blocks the row. It goes into the member's notes ("Born 1990 (from the register)") with a warning. Nothing in the app reads the date of birth yet, and the demo's import never checked it.
+  - 150 members imported cleanly. Today, Members, Payments, the reminder round and the machine check each answer in about 16 ms on SQLite and on Postgres.
+  - At phone width (360px): add, approve, renew, remind and Machine are each 1 tap from Today, and today's money shows on Today.
+  - Renewals, custom price, undo and the reminder round are covered by their own tests (test_money, test_whatsapp).
+- **New docs:** [OWNER_GUIDE.md](OWNER_GUIDE.md) (one page, English, no screenshots yet: questions 95–96) and [GO_LIVE.md](GO_LIVE.md).
+
+### Checker fixes (after the review)
+- Wrong question numbers fixed: before go-live you need questions 1–4 and 87–93 (I had written 9 for the address; it is 4).
+- The import doesn't block on red rows: the owner can save the good rows and bring the red ones in later. GO_LIVE.md and this report said otherwise.
+- The sign-in test now runs with the member app on, so the 9 member routes are really checked (401 without a sign-in).
+- OWNER_GUIDE.md:
+  - Forgot password also needs the mobile number and a new password, and the code works once.
+  - Undo: the real button name, "undo the later renewal first", and "Change paid-till date" after 24 hours.
+  - Machine offline: people who joined or renewed meanwhile aren't on the machine yet.
+  - "Continue from", and the reminders button only shows when someone is due.
+- GO_LIVE.md: the "Today on the machine" box only appears when something is wrong; the Go-live checklist opens from the Machine page.
+- A birth year alone is kept in the notes instead of dropped.
+- A test that the VPS (Caddy) sends the same security policy as Vercel.
+- Question 97 now says a report-only week would need an extra endpoint.
+
+### Known limits
+- WhatsApp messages are sent by hand; there is no automatic sender (question 63).
+- The machine's error-code table comes from the common ADMS documents, not the gym's model (question 77).
+- Anyone who knows the machine's serial number could send made-up punches (question 84).
+- Five wrong passwords lock that phone number for 15 minutes, so someone could keep the owner locked out (question 73).
+- If the machine sends names in GBK and one name in a batch is broken, the whole batch's names can come out wrong.
+- Vercel accepts requests up to 4.5 MB (enough for about 1,500 fingerprints in one Read users).
+- Vercel's free plan is for non-commercial use.
+- Neon's free compute runs out with the machine on (question 93).
+
+### Monthly running cost
+- **Trial: ₹0.** Vercel Hobby, Neon free (before the machine is connected), GitHub Actions (backups and the hourly check fit in the free minutes), UptimeRobot free.
+- **Domain:** about ₹800 a year, only for the Cloudflare option (question 88).
+- **After the trial**, one of:
+  - Vercel Pro (about $20 a month) plus Neon's paid plan, priced by use (see Neon's pricing page; with the machine on, the database is always awake).
+  - A VPS with everything on it: about ₹700 a month all in.
+- Questions 92–93.
+
+### For the members' app phase (not started)
+- Member sign-in, `/api/me`, and paying by UPI in the app with the desk confirming.
+- Workout and diet plans; kiosk QR check-in.
+- Members choosing their language and stopping reminders.
+- An automatic WhatsApp sender (Cloud API).
+- Staff and trainer logins, with a password change at first sign-in (question 74).
+- An installable app.
 
 ---
 
@@ -733,6 +833,9 @@ Not changed:
 - Prompt 9:
   - Nothing for staff, trainers or members: hosting is the same for everyone.
 
+- Prompt 10:
+  - OWNER_GUIDE.md is for the owner only. There is no guide for staff, trainers or members.
+
 ---
 
 ## What I need from you
@@ -859,3 +962,11 @@ Not changed:
 91. **Weekly members list:** the plan says a weekly members CSV for the owner. A "Download members" button is easy; emailing it needs a mail service. Which one? (not built)
 92. **After the free trial:** Vercel Pro (about $20 a month) or the VPS (about ₹700 a month)? Who pays?
 93. **Neon's free hours run out:** the machine checks in every 10 seconds, so the database never sleeps. Neon's free plan would stop it around the middle of each month. Pay for Neon (usage-based), use the VPS (Postgres included, about ₹700 a month), or have the app tell the machine to check in less often (a change beyond the plan; changes would then reach the machine a few minutes later)? DEPLOY.md, "Before choosing Neon's free plan".
+
+### From Prompt 10 (final check)
+94. **Code checker for the web app:** eslint isn't set up. Add it (new dev packages and a config file), or keep relying on the strict TypeScript check?
+95. **Screenshots for the owner guide:** take them from the demo (demo data only) with the Chrome on the laptop, saved in `docs/screens/`. OK?
+96. **Telugu owner guide:** will you send the Telugu text, and who checks it?
+97. **Security headers:** the new Content-Security-Policy blocks anything not from our own site. Keep it fully on from day one (it passed in the demo)? A report-only first week would also need a small endpoint to collect the reports (beyond the plan). It also hides Vercel's own toolbar on Preview deploys; the app is unaffected.
+98. **Real-phone rehearsal:** who brings the phones (Android, iPhone, an old Android) for the Preview test, and when?
+99. **Day 15:** who reads the two weeks of machine notes with the owner, and who decides to switch to "Add and remove"?

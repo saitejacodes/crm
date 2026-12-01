@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..auth import STAFF, STAFF_TRAINER, require
 from ..config import settings
 from ..db import get_db
-from ..models import Attendance, Member, Membership, User
+from ..models import Attendance, Member, User
 from ..schemas import AttendanceOut
 from ..serializers import attendance_out
 from ..services import checkin_token, get_gym, member_status, now_utc, require_found, today_local

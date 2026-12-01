@@ -14,7 +14,7 @@ from app.models import AuditLog, DeviceCommand, Member, Membership, Offer, Payme
 from app.services import now_utc, period_start, plan_end, today_local
 from conftest import login, set_sync_mode
 from test_flows import add_member, plan_id
-from test_import_machine import ack_all, device_cmds, on_machine_with_finger
+from test_import_machine import device_cmds, on_machine_with_finger
 from test_join import approve, submitted
 
 T = today_local()
