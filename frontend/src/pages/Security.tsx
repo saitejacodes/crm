@@ -20,6 +20,7 @@ export default function Security() {
   const { data: rc, reload: reloadRc } = useApi<{ has_code: boolean; made_at: string | null }>("/api/auth/recovery-code");
   const [busyId, setBusyId] = useState<number | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
+  const [allBusy, setAllBusy] = useState(false);
   const [making, setMaking] = useState(false);
 
   async function signOut(s: AuthSession) {
@@ -28,13 +29,14 @@ export default function Security() {
     catch (e) { toast((e as Error).message); } finally { setBusyId(null); }
   }
   async function signOutAll() {
+    setAllBusy(true);
     try {
       const r = await api<{ token: string }>("/api/auth/logout-all", { body: {} });
       signedIn(r.token);
       setConfirmAll(false);
       toast("Done. Only this phone is signed in.");
       reload();
-    } catch (e) { toast((e as Error).message); }
+    } catch (e) { toast((e as Error).message); } finally { setAllBusy(false); }
   }
 
   return (
@@ -47,7 +49,7 @@ export default function Security() {
               <span className="min-w-0 flex-1">
                 <span className="block font-semibold">
                   {s.device}
-                  {s.this_device && <span className="ml-2 rounded-full bg-[#e3f3ea] px-2 py-0.5 text-[12px] font-semibold text-[#14663b]">This phone</span>}
+                  {s.this_device && <span className="ml-2 rounded-full bg-[#e3f3ea] px-2 py-0.5 text-[12px] font-semibold text-[#14663b]">This device</span>}
                 </span>
                 <span className="block text-[13px] text-muted">Last used {lastUsed(s.last_used_at)} · Signed in {fmtDate(s.created_at)}</span>
               </span>
@@ -76,14 +78,17 @@ export default function Security() {
         )}
       </Panel>
 
-      <p><Link to="/password" className="inline-flex min-h-[44px] items-center font-semibold">Change password</Link></p>
+      <p className="flex flex-wrap gap-x-6">
+        <Link to="/password" className="inline-flex min-h-[44px] items-center font-semibold">Change password</Link>
+        <Link to="/team" className="inline-flex min-h-[44px] items-center font-semibold">Staff passwords</Link>
+      </p>
 
       {confirmAll && (
         <Modal title="Sign out all other phones and computers?" onClose={() => setConfirmAll(false)}>
           <p className="mb-4">Anyone signed in with your number on another phone or computer will need the password again.</p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setConfirmAll(false)}>Cancel</Button>
-            <Button variant="red" onClick={signOutAll}>Sign them out</Button>
+            <Button variant="red" busy={allBusy} onClick={signOutAll}>Sign them out</Button>
           </div>
         </Modal>
       )}

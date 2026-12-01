@@ -5,6 +5,7 @@ only to /api/auth) and swaps it for a short access token, kept in the page's mem
 `Authorization: Bearer`. Changing a password or switching an account off raises `token_version` and ends
 every sign-in at once."""
 import hashlib
+import re
 import secrets
 from datetime import timedelta
 
@@ -15,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
-from .config import WEAK, settings
+from .config import settings
 from .db import get_db
 from .models import AuthSession, User, now_utc
 
@@ -46,14 +47,21 @@ COMMON = {
 }
 
 
+WEAK_WORDS = {"password", "mypassword", "passw", "qwerty", "qwertyuiop", "admin", "welcome", "gym", "fitness",
+              "india", "sairam", "omsairam", "iloveyou", "letmein", "abc", "abcd", "abcdefgh", "changeme"}
+
+
 def password_problem(phone: str, password: str) -> str | None:
     """The rule every new password must pass (app and `manage`). None when it's fine."""
     if len(password) < 8:
         return "Use at least 8 characters."
-    if password == phone or password.replace(" ", "") == phone:
+    digits = re.sub(r"\D", "", password)
+    # the number itself, also written +91 98765 43210 or 098765-43210
+    if phone and digits.endswith(phone[-10:]) and not re.sub(r"[\d\s+()-]", "", password):
         return "Don't use your mobile number as the password."
     low = password.lower()
-    if low in COMMON or any(w in low for w in WEAK) or len(set(password)) == 1:
+    word = re.sub(r"[^a-z]", "", low)  # "Admin@123" -> "admin"; "MyPassword-Horse" stays a real phrase
+    if low in COMMON or word in WEAK_WORDS or "123456" in low or len(set(password)) == 1:
         return "That password is too easy to guess. Pick another."
     return None
 
@@ -161,15 +169,16 @@ def start_session(db: Session, user: User, request: Request) -> tuple[AuthSessio
     return s, raw
 
 
-def rotate_session(db: Session, s: AuthSession, request: Request) -> str:
+def rotate_session(db: Session, s: AuthSession, request: Request, old_hash: str) -> str | None:
+    """Swap the sign-in cookie for a new one. Only one of two requests racing with the same cookie wins;
+    the other gets None (its tab carries on with the cookie the winner set)."""
     now = now_utc()
     raw, h = new_refresh()
     ua, ip = _client(request)
-    s.prev_hash, s.refresh_hash = s.refresh_hash, h
-    s.rotated_at = s.last_used_at = now
-    s.expires_at = now + timedelta(days=settings.session_days)
-    s.user_agent, s.ip = ua, ip
-    return raw
+    done = db.execute(update(AuthSession).where(AuthSession.id == s.id, AuthSession.refresh_hash == old_hash)
+                      .values(prev_hash=old_hash, refresh_hash=h, rotated_at=now, last_used_at=now,
+                              expires_at=now + timedelta(days=settings.session_days), user_agent=ua, ip=ip))
+    return raw if done.rowcount == 1 else None
 
 
 def end_all_sessions(db: Session, user: User, reason: str, keep_sid: int | None = None) -> None:

@@ -210,8 +210,9 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   const had = tokenStore.get();
   let r = await send(method, path, opts.body, opts.keepalive);
   if (r.status === 401 && had && !AUTH_PATH.test(path)) {
-    // the access token ran out: get a new one from the sign-in cookie and try once more
-    if (await refreshSession()) r = await send(method, path, opts.body, opts.keepalive);
+    // the access token ran out: get a new one from the sign-in cookie (unless another request just did) and try once more
+    const now = tokenStore.get();
+    if ((now && now !== had) || await refreshSession()) r = await send(method, path, opts.body, opts.keepalive);
     else toLogin();
   }
   if (r.status >= 400) throw new ApiError(r.status, errorText(r.body));

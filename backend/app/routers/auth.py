@@ -29,6 +29,9 @@ DUMMY_HASH = hash_password(secrets.token_hex(8))
 SIGN_IN_AGAIN = "Please sign in again."
 CODE_LETTERS = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
 REUSE_GRACE = timedelta(seconds=60)
+# The cookie is swapped for a new one at most this often. Between swaps the same cookie is renewed. Fewer swaps
+# mean fewer chances that a reply lost on a weak connection leaves the phone with a cookie we've moved past.
+ROTATE_AFTER = timedelta(hours=12)
 
 
 def mask(phone: str) -> str:
@@ -101,9 +104,15 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
         s.revoked_at, s.revoke_reason = now, "reused"
         log.warning("An old sign-in cookie was used again for user %s; that sign-in was ended.", user.id)
         refuse()
-    new_raw = rotate_session(db, s, request)
+    if now - s.rotated_at < ROTATE_AFTER:
+        s.last_used_at, s.expires_at = now, now + timedelta(days=settings.session_days)
+        db.commit()
+        set_refresh_cookie(response, raw)  # same cookie, 30 more days
+        return _token_out(user, s.id)
+    new_raw = rotate_session(db, s, request, h)
     db.commit()
-    set_refresh_cookie(response, new_raw)
+    if new_raw is not None:  # None: another tab swapped it a moment ago and its reply carries the new cookie
+        set_refresh_cookie(response, new_raw)
     return _token_out(user, s.id)
 
 
@@ -111,7 +120,9 @@ def refresh(request: Request, response: Response, db: Session = Depends(get_db))
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
     raw = request.cookies.get(COOKIE)
     if raw:
-        s = db.scalar(select(AuthSession).where(AuthSession.refresh_hash == refresh_hash(raw)))
+        h = refresh_hash(raw)
+        s = db.scalar(select(AuthSession).where(AuthSession.refresh_hash == h)) or \
+            db.scalar(select(AuthSession).where(AuthSession.prev_hash == h))
         if s is not None and s.revoked_at is None:
             s.revoked_at, s.revoke_reason = now_utc(), "logout"
             db.commit()
@@ -228,7 +239,7 @@ def list_team(role: str | None = None, _: User = Depends(require(*STAFF)), db: S
 
 
 @router.post("/users", response_model=UserOut, status_code=201)
-def create_team_member(body: UserCreate, _: User = Depends(require("owner")), db: Session = Depends(get_db)):
+def create_team_member(body: UserCreate, owner: User = Depends(require("owner")), db: Session = Depends(get_db)):
     if db.scalar(select(User).where(User.phone == body.phone, User.role != "member")):
         raise HTTPException(409, "This phone number is already used by another login")
     if problem := password_problem(body.phone, body.password):
@@ -236,6 +247,8 @@ def create_team_member(body: UserCreate, _: User = Depends(require("owner")), db
     u = User(name=body.name, phone=body.phone, email=body.email,
              password_hash=hash_password(body.password), role=body.role)
     db.add(u)
+    db.flush()
+    audit(db, owner, "team_add", "user", u.id, None, {"name": u.name, "role": u.role})
     db.commit()
     return user_out(u)
 
@@ -256,9 +269,13 @@ def update_team_member(user_id: int, body: UserUpdate, owner: User = Depends(req
             raise HTTPException(400, problem)
         u.password_hash = hash_password(pw)
         end_all_sessions(db, u, "reset_by_owner")
+        audit(db, owner, "team_password_reset", "user", u.id)  # never the password itself
+    before = {k: getattr(u, k) for k in data}
     for k, v in data.items():
         setattr(u, k, v)
     if was_active and not u.is_active:
         end_all_sessions(db, u, "disabled")
+    if data and before != data:
+        audit(db, owner, "team_change", "user", u.id, before, data)
     db.commit()
     return user_out(u)

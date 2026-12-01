@@ -39,6 +39,14 @@ def device(app_client=None) -> TestClient:
     return TestClient(app)
 
 
+def age_sessions(hours=13):
+    """Make every sign-in's cookie old enough to be swapped on the next refresh."""
+    with SessionLocal() as db:
+        for s in db.scalars(select(AuthSession)):
+            s.rotated_at = now_utc() - timedelta(hours=hours)
+        db.commit()
+
+
 def staff_user(client, owner, phone="9111111111", pw="desk-pass-91"):
     r = client.post("/api/users", headers=owner, json={"name": "Desk", "phone": phone, "password": pw, "role": "staff"})
     assert r.status_code == 201, r.text
@@ -72,8 +80,42 @@ def test_device_labels():
     assert auth_mod.device_label("") == "Unknown device"
 
 
+def test_refresh_within_12h_keeps_cookie_and_extends_it(client):
+    sign_in(client)
+    first = client.cookies.get("sv_refresh")
+    with SessionLocal() as db:
+        s = db.scalars(select(AuthSession)).one()
+        s.expires_at = now_utc() + timedelta(days=2)
+        db.commit()
+    r = client.post("/api/auth/refresh")
+    assert r.status_code == 200 and "Max-Age=2592000" in r.headers["set-cookie"]
+    assert client.cookies.get("sv_refresh") == first
+    with SessionLocal() as db:
+        assert db.scalars(select(AuthSession)).one().expires_at > now_utc() + timedelta(days=29)
+
+
+def test_two_refreshes_racing_never_sign_out(client):
+    """Two tabs refresh with the same cookie at the same moment: one swaps it, the other carries on."""
+    sign_in(client)
+    age_sessions()
+    raw = client.cookies.get("sv_refresh")
+    h = auth_mod.refresh_hash(raw)
+    with SessionLocal() as db1, SessionLocal() as db2:
+        s1 = db1.scalars(select(AuthSession)).one()
+        s2 = db2.scalars(select(AuthSession)).one()  # both read the row before either writes
+        req = type("R", (), {"headers": {}, "client": None})()
+        won = auth_mod.rotate_session(db1, s1, req, h)
+        db1.commit()
+        lost = auth_mod.rotate_session(db2, s2, req, h)
+        db2.commit()
+    assert won is not None and lost is None
+    client.cookies.set("sv_refresh", won, path="/api/auth")
+    assert client.post("/api/auth/refresh").status_code == 200  # the winner's cookie still works
+
+
 def test_refresh_rotates_cookie_and_gives_new_access_token(client):
     sign_in(client)
+    age_sessions()
     first = client.cookies.get("sv_refresh")
     r = client.post("/api/auth/refresh")
     assert r.status_code == 200 and r.json()["user"]["role"] == "owner"
@@ -83,6 +125,7 @@ def test_refresh_rotates_cookie_and_gives_new_access_token(client):
 
 def test_reused_refresh_within_60s_is_allowed_without_new_cookie(client):
     sign_in(client)
+    age_sessions()
     old = client.cookies.get("sv_refresh")
     assert client.post("/api/auth/refresh").status_code == 200
     other_tab = device()
@@ -93,6 +136,7 @@ def test_reused_refresh_within_60s_is_allowed_without_new_cookie(client):
 
 def test_reused_refresh_after_60s_ends_that_sign_in(client):
     tok = sign_in(client).json()["token"]
+    age_sessions()
     old = client.cookies.get("sv_refresh")
     assert client.post("/api/auth/refresh").status_code == 200
     with SessionLocal() as db:
@@ -314,7 +358,10 @@ def test_join_reads_rate_limited(client):
 
 def test_password_rules():
     assert password_problem("9000000000", "short") == "Use at least 8 characters."
-    assert password_problem("9000000000", "9000000000") == "Don't use your mobile number as the password."
+    for same in ("9000000000", "+91 90000 00000", "09000000000", "+91-9000000000"):
+        assert password_problem("9000000000", same) == "Don't use your mobile number as the password."
+    assert password_problem("9000000000", "MyPassword-Horse") is None  # a real phrase that contains a word
+    assert password_problem("9000000000", "gym9000000000x") is None
     for weak in ("12345678", "omsairam", "aaaaaaaaa", "Admin@123", "mypassword1"):
         assert password_problem("9000000000", weak) == "That password is too easy to guess. Pick another."
     assert password_problem("9000000000", "blue-dumbbell-42") is None
@@ -394,3 +441,15 @@ def test_migration_0009_up_down_up(tmp_path):
         assert "token_version" not in {c["name"] for c in inspect(conn).get_columns("users")}
         assert conn.execute(text("SELECT password_hash FROM users")).scalar() == h
         command.upgrade(manage.alembic_config(conn), "head")
+
+
+def test_team_changes_are_in_change_history(client, owner):
+    u = staff_user(client, owner)
+    assert client.patch(f"/api/users/{u['id']}", headers=owner, json={"password": "fresh-desk-55"}).status_code == 200
+    assert client.patch(f"/api/users/{u['id']}", headers=owner, json={"is_active": False}).status_code == 200
+    with SessionLocal() as db:
+        rows = list(db.scalars(select(AuditLog).where(AuditLog.entity == "user", AuditLog.entity_id == u["id"])
+                               .order_by(AuditLog.id)))
+    assert [r.action for r in rows] == ["team_add", "team_password_reset", "team_change"]
+    assert "fresh-desk-55" not in str([(r.before, r.after) for r in rows])
+    assert rows[2].after == {"is_active": False}

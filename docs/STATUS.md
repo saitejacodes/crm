@@ -14,7 +14,7 @@
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
-| 7. Login | Done, waiting for review | (this commit) |
+| 7. Login | Done, checker fixes in | `f0f2157`, (this commit) |
 | 8. Machine hardening | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -27,7 +27,7 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 - **Staying signed in:**
   - The app keeps a sign-in cookie that JavaScript can't read (`HttpOnly`, sent only to `/api/auth`, `Secure` in production).
   - The short pass the app uses for each request lives only in memory and lasts 60 minutes (`ACCESS_MINUTES`). Nothing is kept in the phone's storage any more.
-  - The cookie renews itself on use and lasts 30 days from the last use (`SESSION_DAYS`).
+  - The cookie renews itself on use and lasts 30 days from the last use (`SESSION_DAYS`). It is swapped for a new one at most every 12 hours.
   - If someone copies an old cookie and uses it after a minute, that sign-in is ended.
   - Two tabs renewing at the same moment both carry on.
 - **After the deploy, every phone and computer must sign in once.** Old sign-ins stop working.
@@ -77,6 +77,19 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
   - Forgot password: a wrong code is refused, the phone number as password is refused, the right code typed in small letters works;
   - Change password: too short, too common, typed differently, wrong current password;
   - 5 wrong passwords, then even the right one waits 15 minutes.
+
+### Checker fixes (after the review)
+- **Two tabs renewing at once could sign you out.** The swap is now "only if nobody swapped it first": the second tab carries on with the first one's new cookie (new test that races two requests).
+- **Fewer swaps:** the cookie is swapped at most every 12 hours; in between, the same cookie is renewed for 30 more days. A reply lost on weak mobile data can then no longer sign you out an hour later.
+- **Staff passwords:** the Team page (also linked from Sign-in and security as "Staff passwords") has **Reset password** for each staff member and trainer. They are signed out everywhere, and you tell them the new password. The hint now says 8 characters, not 6.
+- **Change history** now shows "Added to the team", "Reset a team member's password" (never the password) and "Changed a team member" (new test).
+- **Password rule:** "+91 90000 00000" and "09000000000" are refused like the plain number. A real phrase like "MyPassword-Horse" is no longer refused just because it contains "password".
+- Log out also ends a sign-in whose cookie was swapped a moment earlier. "Sign them out" can't be sent twice. The badge reads "This device" (it may be a computer). A request that fails just after another one renewed the pass no longer renews it again.
+
+Not changed:
+- Anyone who knows your number can type 5 wrong passwords and make you wait 15 minutes. "Forgot password?" with the recovery code still works then (separate count). See question 73.
+- The internet-address limit (20 wrong tries) trusts the address the web server passes on. Prompt 9 must check this still works on the new hosting, or the whole gym could share one address.
+- Changing your password or making a recovery code needs you signed in, and has no try limit of its own.
 
 ### Notes
 - The front end and the API must stay on the same site (same domain, or `/api` passed through by Vercel) so the cookie is sent. Prompt 9 sets this up.
@@ -589,6 +602,7 @@ Not changed:
 - Prompt 7:
   - Staff and trainers have no "Sign-in and security" page (the server allows them to see and end their own sign-ins). They can't make a recovery code; the owner resets their password.
   - No email or SMS password reset.
+  - Staff are not made to change the password the owner set at their next sign-in (plan item 5). See question 74.
 
 ---
 
@@ -691,7 +705,7 @@ Not changed:
 70. **How long a sign-in lasts:** 30 days from the last use, so a phone used daily stays signed in. OK, or shorter for the front-desk computer?
 71. **Recovery code:** you make it on Sign-in and security and write it in the register book. If both the password and the code are lost, I reset it with a command on the server. OK?
 72. **Email reset:** do you want "send a reset link to my email" later? It needs an email account for sending.
-73. **Lockout:** 5 wrong tries on one number = wait 15 minutes. OK?
-74. **Weak existing passwords:** old passwords keep working even if short. Should the app ask staff with short passwords to change them at next sign-in?
+73. **Lockout:** 5 wrong tries on one number = wait 15 minutes. That also means someone who knows your number could keep you waiting; your recovery code still works then. OK?
+74. **Staff passwords:** when you reset a staff password, or someone still has an old short one, should the app make them pick their own at the next sign-in? (Now it doesn't.)
 75. **Device list:** it shows the browser and phone type, not the place or internet address. Enough?
 76. **Failed sign-ins:** do you want to see a count of wrong tries on Sign-in and security (for example "3 wrong tries yesterday")?
