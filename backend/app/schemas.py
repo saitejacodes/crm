@@ -61,6 +61,7 @@ class LoginIn(BaseModel):
 class TokenOut(BaseModel):
     token: str
     user: "UserOut"
+    expires_in: int = 3600  # seconds the access token lasts
 
 
 class UserOut(BaseModel):
@@ -78,7 +79,7 @@ class UserCreate(BaseModel):
     name: str = Field(max_length=120)
     phone: str
     email: str | None = Field(default=None, max_length=200)
-    password: str = Field(min_length=6, max_length=PASSWORD_MAX)
+    password: str = Field(min_length=1, max_length=PASSWORD_MAX)  # the rule: auth.password_problem
     role: Literal["staff", "trainer"]
 
     _p = field_validator("phone", mode="before")(_phone)
@@ -90,7 +91,7 @@ class UserUpdate(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     email: str | None = Field(default=None, max_length=200)
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6, max_length=PASSWORD_MAX)
+    password: str | None = Field(default=None, min_length=1, max_length=PASSWORD_MAX)
 
     @field_validator("name")
     @classmethod
@@ -102,7 +103,19 @@ class UserUpdate(BaseModel):
 
 class PasswordChange(BaseModel):
     old_password: str = Field(max_length=200)
-    new_password: str = Field(min_length=6, max_length=PASSWORD_MAX)
+    new_password: str = Field(min_length=1, max_length=PASSWORD_MAX)
+
+
+class RecoveryCodeIn(BaseModel):
+    password: str = Field(max_length=200)
+
+
+class RecoverIn(BaseModel):
+    phone: str = Field(max_length=20)
+    code: str = Field(max_length=40)
+    new_password: str = Field(min_length=1, max_length=PASSWORD_MAX)
+
+    _p = field_validator("phone")(_clean_phone)
 
 
 class PlanIn(BaseModel):

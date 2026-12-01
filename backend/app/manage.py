@@ -19,8 +19,8 @@ from alembic.config import Config
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
-from .auth import hash_password
-from .config import WEAK, settings
+from .auth import end_all_sessions, hash_password, password_problem
+from .config import settings
 from .db import engine
 from .models import Plan, User
 from .services import ensure_gym
@@ -51,16 +51,6 @@ def migrate(target: str = "head", bind=None) -> None:
             print("Existing database from before migrations: marking it as the baseline (0001).")
             command.stamp(cfg, "0001")
         command.upgrade(cfg, target)
-
-
-def password_problem(phone: str, password: str) -> str | None:
-    if len(password) < 8:
-        return "The password must be at least 8 characters."
-    if password == phone:
-        return "The password can't be the mobile number."
-    if any(w in password.lower() for w in WEAK):
-        return "That password is too easy to guess. Pick another."
-    return None
 
 
 def _clean_phone(v: str) -> str:
@@ -152,6 +142,7 @@ def cmd_reset_owner_password() -> None:
             if owner is None:
                 raise SystemExit("No owner with that number.")
         owner.password_hash = hash_password(_ask_password(owner.phone))
+        end_all_sessions(db, owner, "reset_by_command")
         db.commit()
     print("Password changed. Every device that was logged in as the owner has been logged out.")
 

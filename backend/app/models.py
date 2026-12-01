@@ -50,6 +50,11 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(20), index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    # raised whenever every sign-in must end (password changed, account switched off)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # the owner's one-time recovery code (bcrypt of the code; never the code itself)
+    recovery_code_hash: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    recovery_code_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     member: Mapped["Member | None"] = relationship(
         back_populates="user", foreign_keys="Member.user_id", uselist=False
@@ -394,3 +399,32 @@ class MessageLog(Base):
 
     payment: Mapped["Payment | None"] = relationship()
     offer: Mapped["Offer | None"] = relationship()
+
+
+class AuthSession(Base):
+    """One signed-in phone or computer. The browser holds the refresh secret in an HttpOnly cookie; we keep
+    only its sha256. Each refresh swaps the secret (prev_hash keeps the last one for a 60-second grace)."""
+    __tablename__ = "auth_sessions"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    device: Mapped[str] = mapped_column(String(80))
+    user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    last_used_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    rotated_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    revoke_reason: Mapped[str | None] = mapped_column(String(30), nullable=True)
+
+
+class RateHit(Base):
+    """One failed sign-in or one open of the joining form, for the rate limits. Kept 24 hours."""
+    __tablename__ = "rate_hits"
+    __table_args__ = (Index("ix_rate_hits_bucket_key_at", "bucket", "key", "at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bucket: Mapped[str] = mapped_column(String(20))
+    key: Mapped[str] = mapped_column(String(80))
+    at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)

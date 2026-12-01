@@ -14,9 +14,73 @@
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
-| 7. Login | Next | — |
+| 7. Login | Done, waiting for review | (this commit) |
+| 8. Machine hardening | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 7 report: safer sign-in
+
+### What changed
+- **Staying signed in:**
+  - The app keeps a sign-in cookie that JavaScript can't read (`HttpOnly`, sent only to `/api/auth`, `Secure` in production).
+  - The short pass the app uses for each request lives only in memory and lasts 60 minutes (`ACCESS_MINUTES`). Nothing is kept in the phone's storage any more.
+  - The cookie renews itself on use and lasts 30 days from the last use (`SESSION_DAYS`).
+  - If someone copies an old cookie and uses it after a minute, that sign-in is ended.
+  - Two tabs renewing at the same moment both carry on.
+- **After the deploy, every phone and computer must sign in once.** Old sign-ins stop working.
+- **Ending sign-ins:**
+  - Changing your password signs out every other phone and computer; this one carries on.
+  - When the owner resets a staff password or disables someone, that person is signed out everywhere within the hour, at most.
+  - The `manage.py reset-owner-password` command signs the owner out everywhere.
+  - Marking a member as left or merging them does the same for their login.
+  - Each person can have at most 10 signed-in devices; the oldest one is ended first.
+- **New page, More → Sign-in and security** (owner):
+  - A list of the phones and computers signed in ("Chrome on Android · This phone", last used, signed in on), each with **Sign out**.
+  - **Sign out all other phones and computers**, behind a confirm.
+  - **Recovery code:** after you type your password, it shows a 12-letter code once (like `PXQ2-S6DJ-CJ6Z`) to write in the register book. Making a new code stops the old one.
+- **Forgot password?** on the sign-in page:
+  - Owner: mobile number + recovery code + new password, then you are signed in.
+  - The code works once, signs out every other device, and is accepted in small letters or with spaces.
+  - Staff are told to ask the owner.
+- **Password rules** (new passwords only): at least 8 characters, not your mobile number, and not a common one like `password123`. Existing passwords keep working.
+- **Too many wrong tries:** 5 wrong passwords on one number, or 20 from one internet address, within 15 minutes give "Too many attempts. Try again in 15 minutes." The count now lives in the database, so it survives a restart and works with more than one server. The QR join form's limits moved there too.
+- **Wrong sign-ins:**
+  - All wrong sign-ins say "Wrong mobile number or password." (it never says which).
+  - A wrong number takes as long as a wrong password.
+  - The server log keeps the number masked (`98******10`).
+- **Change history:** "Changed password", "Signed out all other devices", "Made a recovery code", "Set a new password with the recovery code". The code itself is never stored or logged, only a hash.
+- **No internet when the app opens:** "Can't reach the server … You're still signed in. We'll keep trying." with Retry, instead of throwing you out to the sign-in page.
+- **Log out** goes to a plain sign-in page, so the next person doesn't land on your last screen.
+- **Role check:**
+  - A test walks every server route.
+  - Only health, sign-in, renew, log out and recover are open without a login.
+  - Over 20 owner-only routes refuse staff and trainers.
+  - Staff never see money totals or downloads.
+- **Migration 0009:** sign-ins, rate-limit counts, and on users a version number and the recovery code hash. Going back drops them, which only signs everyone out.
+- **`.env.example`:** `JWT_HOURS` is replaced by `ACCESS_MINUTES` and `SESSION_DAYS`. `OWNER_PASSWORD` is now empty with a note to pick 8+ characters.
+
+### How it was tested
+- Backend: 265 pass on SQLite; on Postgres 264 pass and 1 is skipped. New tests:
+  - `tests/test_auth_sessions.py` (35): the cookie, renewing, the reused-cookie rule, expiry, log out, password change and the rules, sign out all, the device list, staff reset/disable, the manage command, old tokens, bad tokens, the 10-device cap, old short passwords still working, the lockouts, the masked log, the recovery code, and migration 0009 up/down/up.
+  - `tests/test_roles.py` (4): the route walk above.
+- Migration 0009 on a copy of the audit DB: 8 members, 7 payments, ₹20,500 and 9 logins unchanged; down to 0008 and up again OK.
+- Frontend: type check, real build and demo build pass.
+- In the demo at 360px:
+  - sign in;
+  - reload and stay signed in;
+  - sign out the other device;
+  - make a recovery code;
+  - log out (plain sign-in page);
+  - Forgot password: a wrong code is refused, the phone number as password is refused, the right code typed in small letters works;
+  - Change password: too short, too common, typed differently, wrong current password;
+  - 5 wrong passwords, then even the right one waits 15 minutes.
+
+### Notes
+- The front end and the API must stay on the same site (same domain, or `/api` passed through by Vercel) so the cookie is sent. Prompt 9 sets this up.
+- The demo keeps its sign-in cookie in the browser's storage, since it has no server.
 
 ---
 
@@ -522,6 +586,10 @@ Not changed:
   - Staff can use Remind, the reminder round and the offer round (the wording and days are owner only). There is no per-staff limit.
   - Members can't choose their own language or stop reminders; there is no "stop" reply handling (that needs the WhatsApp Cloud API).
 
+- Prompt 7:
+  - Staff and trainers have no "Sign-in and security" page (the server allows them to see and end their own sign-ins). They can't make a recovery code; the owner resets their password.
+  - No email or SMS password reset.
+
 ---
 
 ## What I need from you
@@ -616,3 +684,14 @@ Not changed:
 65. **Dates in Telugu and Hindi messages** show the month in English ("14 Dec 2026"). OK?
 66. **Offer rounds:** someone marked "Not sent" shows again the next time you tap "Tell members". OK?
 67. **Hide box:** I made people who are due again today always show, even with "Hide people reminded in the last 2 days" ticked. OK?
+
+### From Prompt 7 (sign-in)
+68. **Sign-in problem:** have you or the staff hit the "signed out" or "wrong password" problem lately? Any detail helps me check it's fixed.
+69. **After the deploy** every phone and computer must sign in once. OK? Pick a quiet time.
+70. **How long a sign-in lasts:** 30 days from the last use, so a phone used daily stays signed in. OK, or shorter for the front-desk computer?
+71. **Recovery code:** you make it on Sign-in and security and write it in the register book. If both the password and the code are lost, I reset it with a command on the server. OK?
+72. **Email reset:** do you want "send a reset link to my email" later? It needs an email account for sending.
+73. **Lockout:** 5 wrong tries on one number = wait 15 minutes. OK?
+74. **Weak existing passwords:** old passwords keep working even if short. Should the app ask staff with short passwords to change them at next sign-in?
+75. **Device list:** it shows the browser and phone type, not the place or internet address. Enough?
+76. **Failed sign-ins:** do you want to see a count of wrong tries on Sign-in and security (for example "3 wrong tries yesterday")?

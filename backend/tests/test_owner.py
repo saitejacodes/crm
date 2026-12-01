@@ -18,9 +18,9 @@ def test_password_change_ends_other_logins(client, owner):
 
 
 def test_owner_resetting_staff_password_ends_their_login(client, owner):
-    u = client.post("/api/users", headers=owner, json={"name": "Desk", "phone": "9111111111", "password": "pass123", "role": "staff"}).json()
-    staff = login(client, "9111111111", "pass123")
-    assert client.patch(f"/api/users/{u['id']}", headers=owner, json={"password": "newpass1"}).status_code == 200
+    u = client.post("/api/users", headers=owner, json={"name": "Desk", "phone": "9111111111", "password": "desk-pass-91", "role": "staff"}).json()
+    staff = login(client, "9111111111", "desk-pass-91")
+    assert client.patch(f"/api/users/{u['id']}", headers=owner, json={"password": "new-desk-pass"}).status_code == 200
     assert client.get("/api/dashboard", headers=staff).status_code == 401
 
 

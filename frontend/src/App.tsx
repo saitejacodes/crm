@@ -16,6 +16,7 @@ const Kiosk = lazy(() => import("./pages/Kiosk"));
 const Machine = lazy(() => import("./pages/Machine"));
 const MemberDetail = lazy(() => import("./pages/MemberDetail"));
 const Members = lazy(() => import("./pages/Members"));
+const Security = lazy(() => import("./pages/Security"));
 const Messages = lazy(() => import("./pages/Messages"));
 const Import = lazy(() => import("./pages/Import"));
 const GoLive = lazy(() => import("./pages/GoLive"));
@@ -29,16 +30,23 @@ const Workouts = lazy(() => import("./pages/Workouts"));
 const MemberApp = lazy(() => import("./member/MemberApp"));
 
 export default function App() {
-  const { user, loading } = useAuth();
+  const { user, loading, offline, retry, loggedOut } = useAuth();
   const loc = useLocation();
   // the admission form opens from a QR on the new member's own phone: no login needed
   if (loc.pathname.startsWith("/join/")) return <Suspense fallback={<Spinner />}><Routes><Route path="/join/:token" element={<Join />} /></Routes></Suspense>;
+  if (offline) return (
+    <main className="mx-auto flex min-h-dvh max-w-[380px] flex-col justify-center gap-4 p-6 text-center">
+      <h1 className="h-display text-[28px] font-bold">Can't reach the server</h1>
+      <p className="text-muted">Check the internet on this phone. You're still signed in. We'll keep trying.</p>
+      <Button size="lg" onClick={retry}>Retry</Button>
+    </main>
+  );
   if (loading) return <Spinner />;
   if (!user) {
     return (
       <Routes>
         <Route path="/login" element={<Login />} />
-        <Route path="*" element={<Navigate to={`/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />} />
+        <Route path="*" element={<Navigate to={loggedOut ? "/login" : `/login?next=${encodeURIComponent(loc.pathname + loc.search)}`} replace />} />
       </Routes>
     );
   }
@@ -69,6 +77,7 @@ export default function App() {
           <Route path="team" element={<Team />} />
           <Route path="settings" element={<Settings />} />
           <Route path="settings/messages" element={<Messages />} />
+          <Route path="security" element={<Security />} />
           <Route path="history" element={<ChangeHistory />} />
         </>}
         <Route path="*" element={<Navigate to={home} replace />} />

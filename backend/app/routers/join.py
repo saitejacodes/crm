@@ -250,8 +250,8 @@ def _by_token(db: Session, token: str, lock: bool = False) -> JoinRequest:
 @router.get("/api/public/join/{token}")
 def public_form(token: str, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    join_reads.check(ip)
-    join_reads.hit(ip)
+    join_reads.check(db, ip)
+    join_reads.hit(db, ip)
     jr = _by_token(db, token)
     if jr.status == "open" and jr.opened_at is None:
         # their 20 minutes start when they open it (at most 40 minutes after the QR was made)
@@ -265,8 +265,8 @@ def public_form(token: str, request: Request, db: Session = Depends(get_db)):
 @router.post("/api/public/join/{token}")
 def public_submit(token: str, body: JoinSubmitIn, request: Request, db: Session = Depends(get_db)):
     ip = client_ip(request)
-    join_submits.check(ip)
-    join_submits.hit(ip)
+    join_submits.check(db, ip)
+    join_submits.hit(db, ip)
     jr = _by_token(db, token, lock=True)
     key = None
     if jr.status == "submitted":

@@ -95,6 +95,7 @@ export default function Layout() {
           <div className="text-sm text-[#d5dadc]">{user.name} <span className="text-[#7d878c]">· {roleName}</span></div>
           <div className="mt-1 flex gap-3 text-[13px]">
             <NavLink to="/password" className="text-[#a3abaf] hover:text-white">Password</NavLink>
+            {user.role === "owner" && <NavLink to="/security" className="text-[#a3abaf] hover:text-white">Sign-in and security</NavLink>}
             <button onClick={logout} className="text-[#a3abaf] hover:text-white">Log out</button>
           </div>
         </div>
@@ -136,6 +137,7 @@ export default function Layout() {
             <div className="mt-2 border-t border-line pt-2">
               <div className="px-2 py-2 text-sm text-muted">{user.name}, {roleName}</div>
               <NavLink to="/password" className="block rounded-md px-2 py-3 text-[16px] font-medium text-ink">Change password</NavLink>
+              {user.role === "owner" && <NavLink to="/security" className="block rounded-md px-2 py-3 text-[16px] font-medium text-ink">Sign-in and security</NavLink>}
               <button onClick={logout} className="block w-full rounded-md px-2 py-3 text-left text-[16px] font-medium text-[#a51f30]">Log out</button>
             </div>
           </div>

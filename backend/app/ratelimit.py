@@ -1,65 +1,50 @@
-"""Small in-memory limiter: enough for one API process (this app runs a single uvicorn worker).
-If the API ever runs several workers, move this to the database or Redis."""
-import threading
-import time
-from collections import defaultdict, deque
+"""Rate limits counted in the database (table rate_hits), so they hold across restarts and several API
+processes. Rows older than a day are removed as new ones are added.
+
+check-then-add isn't atomic: a burst of parallel tries can let 1 or 2 extra through. That's accepted."""
+from datetime import timedelta
 
 from fastapi import HTTPException
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+
+from .models import RateHit, now_utc
 
 
 class Limiter:
-    def __init__(self, limit: int, window_seconds: int, message: str):
-        self.limit, self.window, self.message = limit, window_seconds, message
-        self._hits: dict[str, deque[float]] = defaultdict(deque)
-        self._lock = threading.Lock()
+    def __init__(self, bucket: str, limit: int, window_seconds: int, message: str):
+        self.bucket, self.limit, self.window, self.message = bucket, limit, window_seconds, message
 
-    def _trim(self, q: deque[float], now: float) -> None:
-        while q and q[0] <= now - self.window:
-            q.popleft()
+    def check(self, db: Session, *keys: str) -> None:
+        """Raise 429 if any key is already at the limit (does not count a try)."""
+        since = now_utc() - timedelta(seconds=self.window)
+        for k in keys:
+            n = db.scalar(select(func.count()).select_from(RateHit).where(
+                RateHit.bucket == self.bucket, RateHit.key == k[:80], RateHit.at > since))
+            if n >= self.limit:
+                raise HTTPException(429, self.message)
 
-    def check(self, *keys: str) -> None:
-        """Raise 429 if any key is already over the limit (does not count a hit)."""
-        now = time.monotonic()
-        with self._lock:
-            for k in keys:
-                q = self._hits.get(k)
-                if q is None:
-                    continue
-                self._trim(q, now)
-                if not q:
-                    del self._hits[k]
-                elif len(q) >= self.limit:
-                    raise HTTPException(429, self.message)
+    def hit(self, db: Session, *keys: str) -> None:
+        """Count a try. Commits on purpose, so the count stays even when the request then fails."""
+        now = now_utc()
+        for k in keys:
+            db.add(RateHit(bucket=self.bucket, key=k[:80], at=now))
+        db.execute(delete(RateHit).where(RateHit.at < now - timedelta(days=1)))
+        db.commit()
 
-    def hit(self, *keys: str) -> None:
-        now = time.monotonic()
-        with self._lock:
-            for k in keys:
-                self._hits[k].append(now)
-            if len(self._hits) > 10_000:  # sweep keys whose window has passed
-                for k in [k for k, q in self._hits.items() if not q or q[-1] <= now - self.window]:
-                    del self._hits[k]
-
-    def clear(self, *keys: str) -> None:
-        with self._lock:
-            for k in keys:
-                self._hits.pop(k, None)
-
-    def reset(self) -> None:
-        with self._lock:
-            self._hits.clear()
+    def clear(self, db: Session, *keys: str) -> None:
+        db.execute(delete(RateHit).where(RateHit.bucket == self.bucket, RateHit.key.in_([k[:80] for k in keys])))
 
 
-# 5 wrong passwords for one number, or 30 from one network, in 15 minutes
-login_failures = Limiter(5, 15 * 60, "Too many wrong tries. Wait 15 minutes, or ask the gym to reset your password.")
-login_failures_ip = Limiter(30, 15 * 60, "Too many wrong tries from this network. Wait 15 minutes.")
+TOO_MANY = "Too many attempts. Try again in 15 minutes."
+# 5 wrong passwords for one number, or 20 from one network, in 15 minutes
+login_phone = Limiter("login_phone", 5, 15 * 60, TOO_MANY)
+login_ip = Limiter("login_ip", 20, 15 * 60, TOO_MANY)
+recover_phone = Limiter("recover_phone", 5, 15 * 60, TOO_MANY)
 # the public admission form: 10 submissions per network per 10 minutes
-join_submits = Limiter(10, 10 * 60, "Too many forms sent from this network. Wait a few minutes and try again.")
-
+join_submits = Limiter("join_submit", 10, 10 * 60, "Too many forms sent from this network. Wait a few minutes and try again.")
 # opening the form: 30 per network per minute (stops someone guessing links)
-join_reads = Limiter(30, 60, "Too many tries from this network. Wait a minute and try again.")
-
-ALL = (login_failures, login_failures_ip, join_submits, join_reads)
+join_reads = Limiter("join_read", 30, 60, "Too many tries from this network. Wait a minute and try again.")
 
 
 def client_ip(request) -> str:

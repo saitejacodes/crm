@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from ..auth import STAFF, STAFF_TRAINER, hash_password, require
+from ..auth import STAFF, STAFF_TRAINER, end_all_sessions, hash_password, require
 from ..db import get_db
 from ..models import (
     Attendance, AuditLog, DeviceCommand, MessageLog, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
@@ -179,6 +179,9 @@ def update_member(member_id: int, body: MemberUpdate, staff: User = Depends(requ
             setattr(m.user, k, data.pop(k))
     if "password" in data:
         m.user.password_hash = hash_password(data.pop("password"))
+        end_all_sessions(db, m.user, "reset_by_owner")
+    if was_active and not m.user.is_active:
+        end_all_sessions(db, m.user, "disabled")
     for k, v in data.items():
         setattr(m, k, v)
     if m.user.is_active != was_active:
@@ -385,6 +388,7 @@ def member_left(member_id: int, body: ReasonIn, owner: User = Depends(require("o
     if not m.user.is_active:
         raise HTTPException(400, "Already marked as left.")
     m.user.is_active = False
+    end_all_sessions(db, m.user, "disabled")
     audit(db, owner, "member_left", "member", m.id, {"is_active": True}, {"is_active": False}, body.reason)
     db.flush()
     sync_member(db, m)
@@ -447,6 +451,7 @@ def merge_members(member_id: int, body: MergeIn, owner: User = Depends(require("
     for du in db.scalars(select(DeviceUser).where(DeviceUser.member_id.in_((keep.id, other.id)))):
         du.member_id = keep.id if du.pin == pin else None
     other.user.is_active = False
+    end_all_sessions(db, other.user, "disabled")
     note = f"Merged into {keep.code} on {to_local(now_utc()):%d-%m-%Y}: {body.reason}"
     other.notes = f"{other.notes} · {note}" if other.notes else note
     audit(db, owner, "member_merge", "member", keep.id, before,

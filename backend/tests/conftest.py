@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app import manage, ratelimit  # noqa: E402
+from app import manage  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -47,9 +47,7 @@ def fresh_db() -> None:
 
 @pytest.fixture()
 def client():
-    fresh_db()
-    for lim in ratelimit.ALL:
-        lim.reset()
+    fresh_db()  # rate-limit counts live in the database, so they start empty too
     with TestClient(app) as c:
         yield c
 

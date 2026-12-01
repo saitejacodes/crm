@@ -16,7 +16,10 @@ class Settings:
         self.env: str = env.get("ENV", "development").strip().lower()
         self.database_url: str = env.get("DATABASE_URL", "sqlite:///./gym.db")
         self.jwt_secret: str = env.get("JWT_SECRET", DEFAULT_JWT_SECRET)
-        self.jwt_hours: int = int(env.get("JWT_HOURS", "720"))  # 30 days
+        # a short access token (kept in the page's memory) and a long sign-in kept in an HttpOnly cookie;
+        # every use of the app pushes the sign-in's end SESSION_DAYS further
+        self.access_minutes: int = int(env.get("ACCESS_MINUTES", "60"))
+        self.session_days: int = int(env.get("SESSION_DAYS", "30"))
         # only read by `python -m app.manage init / create-owner`, never at startup
         self.owner_phone: str = env.get("OWNER_PHONE", "")
         self.owner_password: str = env.get("OWNER_PASSWORD", "")
@@ -43,6 +46,11 @@ class Settings:
     def is_production(self) -> bool:
         return self.env == "production"
 
+    @property
+    def cookie_secure(self) -> bool:
+        """The sign-in cookie only travels over https in production."""
+        return self.is_production
+
 
 settings = Settings()
 
@@ -61,6 +69,10 @@ def production_problems(s: Settings = settings) -> list[str]:
         out.append("ENV must be 'development' or 'production'")
     if s.whatsapp_mode != "link":
         out.append(f"WHATSAPP_MODE={s.whatsapp_mode} isn't built yet. Use link (WhatsApp opens with the message ready).")
+    if not 5 <= s.access_minutes <= 1440:
+        out.append("ACCESS_MINUTES must be between 5 and 1440")
+    if not 1 <= s.session_days <= 90:
+        out.append("SESSION_DAYS must be between 1 and 90")
     real_db = not s.database_url.startswith("sqlite")
     if (s.is_production or real_db) and weak_secret(s.jwt_secret):
         out.append("JWT_SECRET must be at least 32 random characters (try: openssl rand -hex 32)")

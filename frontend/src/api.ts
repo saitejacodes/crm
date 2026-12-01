@@ -116,13 +116,14 @@ export type RenewRow = Member & { remind: Prepared; last_reminded_at: string | n
 export interface GymSettings { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number }
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
-const TOKEN_KEY = "gym_token";
 
+/** The short access token lives only in this page's memory. The long sign-in is an HttpOnly cookie the
+ *  page can't read; refreshSession() swaps it for a new access token. */
+let access: string | null = null;
+try { localStorage.removeItem("gym_token"); } catch { /* older versions kept the token here */ }
 export const tokenStore = {
-  get: () => { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } },
-  set: (t: string | null) => {
-    try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ }
-  },
+  get: () => access,
+  set: (t: string | null) => { access = t; },
 };
 
 export class ApiError extends Error {
@@ -149,36 +150,72 @@ export const joinUrl = (token: string) => {
   return IS_DEMO ? `${location.origin}${location.pathname}#/join/${t}` : `${location.origin}/join/${t}`;
 };
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; keepalive?: boolean } = {}): Promise<T> {
+const OFFLINE = "Can't reach the server. Check your internet.";
+const AUTH_PATH = /^\/api\/auth\/(login|refresh|logout|recover)\b/;
+type Signed = { token: string; user: User; expires_in?: number };
+type Raw = { status: number; body: unknown };
+
+/** One request; a demo-build call goes to the in-browser stand-in instead of the network. */
+async function send(method: string, path: string, body?: unknown, keepalive?: boolean): Promise<Raw> {
   if (IS_DEMO) {
     const { demoApi } = await import("./demo/server");
     try {
-      return (await demoApi(opts.method ?? (opts.body !== undefined ? "POST" : "GET"), path, opts.body as Record<string, unknown> | undefined, tokenStore.get())) as T;
+      return { status: 200, body: await demoApi(method, path, body as Record<string, unknown> | undefined, tokenStore.get()) };
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401 && tokenStore.get()) { tokenStore.set(null); window.location.hash = "#/login"; window.location.reload(); }
+      if (e instanceof ApiError) return { status: e.status, body: { detail: e.message } };
       throw e;
     }
   }
   const headers: Record<string, string> = {};
   const t = tokenStore.get();
   if (t) headers.Authorization = `Bearer ${t}`;
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   let res: Response;
   try {
-    res = await fetch(BASE + path, {
-      method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-      headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, keepalive: opts.keepalive,
-    });
+    res = await fetch(BASE + path, { method, headers, credentials: "include", keepalive,
+      body: body !== undefined ? JSON.stringify(body) : undefined });
   } catch {
-    throw new ApiError(0, "Can't reach the server. Check your internet.");
+    throw new ApiError(0, OFFLINE);
   }
-  if (res.status === 401 && t) {
-    tokenStore.set(null);
-    window.location.href = "/login";
+  const out = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
+  return { status: res.status, body: out };
+}
+
+let refreshing: Promise<Signed | null> | null = null;
+/** Swap the sign-in cookie for a new access token. null = signed out; throws when the server can't be
+ *  reached (then nobody is signed out). One request at a time, shared by everyone who asks. */
+export function refreshSession(): Promise<Signed | null> {
+  refreshing ??= (async () => {
+    try {
+      const r = await send("POST", "/api/auth/refresh");
+      if (r.status === 401) { tokenStore.set(null); return null; }
+      if (r.status >= 400) throw new ApiError(r.status, errorText(r.body));
+      const s = r.body as Signed;
+      tokenStore.set(s.token);
+      return s;
+    } finally { refreshing = null; }
+  })();
+  return refreshing;
+}
+
+function toLogin() {
+  tokenStore.set(null);
+  if (IS_DEMO) { window.location.hash = "#/login"; window.location.reload(); return; }
+  const here = location.pathname + location.search;
+  window.location.href = here.startsWith("/login") ? "/login" : "/login?next=" + encodeURIComponent(here);
+}
+
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; keepalive?: boolean } = {}): Promise<T> {
+  const method = opts.method ?? (opts.body !== undefined ? "POST" : "GET");
+  const had = tokenStore.get();
+  let r = await send(method, path, opts.body, opts.keepalive);
+  if (r.status === 401 && had && !AUTH_PATH.test(path)) {
+    // the access token ran out: get a new one from the sign-in cookie and try once more
+    if (await refreshSession()) r = await send(method, path, opts.body, opts.keepalive);
+    else toLogin();
   }
-  const body = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
-  if (!res.ok) throw new ApiError(res.status, errorText(body));
-  return body as T;
+  if (r.status >= 400) throw new ApiError(r.status, errorText(r.body));
+  return r.body as T;
 }
 
 export async function downloadFile(path: string, filename: string) {
@@ -188,7 +225,13 @@ export async function downloadFile(path: string, filename: string) {
     Object.assign(document.createElement("a"), { href: url, download: filename }).click();
     return;
   }
-  const res = await fetch(BASE + path, { headers: { Authorization: `Bearer ${tokenStore.get()}` } });
+  const get = () => fetch(BASE + path, { headers: { Authorization: `Bearer ${tokenStore.get()}` }, credentials: "include" })
+    .catch(() => { throw new ApiError(0, OFFLINE); });
+  let res = await get();
+  if (res.status === 401) {
+    if (await refreshSession()) res = await get();
+    else { toLogin(); throw new ApiError(401, "Please sign in again."); }
+  }
   if (!res.ok) throw new ApiError(res.status, "Download failed");
   const url = URL.createObjectURL(await res.blob());
   const a = Object.assign(document.createElement("a"), { href: url, download: filename });
@@ -246,3 +289,6 @@ export function ageFrom(dob: string | null | undefined): number | null {
   if (n.getMonth() < b.getMonth() || (n.getMonth() === b.getMonth() && n.getDate() < b.getDate())) a--;
   return Number.isFinite(a) ? a : null;
 }
+
+/** One phone or computer signed in with this account. */
+export interface AuthSession { id: number; device: string; created_at: string; last_used_at: string; this_device: boolean }

@@ -32,6 +32,10 @@ const SAID: Record<string, string> = {
   settings_change: "Changed gym details",
   message_template_change: "Changed a WhatsApp message",
   message_settings_change: "Changed reminder settings",
+  password_change: "Changed the password",
+  logout_all: "Signed out all other devices",
+  recovery_code_made: "Made a recovery code",
+  password_recovered: "Set a new password with the recovery code",
   terms_change: "Changed the terms",
   plan_length_months: "Plan switched to calendar months",
 };

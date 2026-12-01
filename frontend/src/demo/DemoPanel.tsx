@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, tokenStore } from "../api";
+import { api } from "../api";
 import { useAuth } from "../auth";
 import { useToast } from "../ui";
 import { demoMembers, demoPunch, demoToken, MEMBER_APP, resetDemo } from "./server";
@@ -24,8 +24,7 @@ export default function DemoPanel() {
   const members = open ? demoMembers() : [];
 
   async function become(phone: string, pw: string) {
-    const r = await api<{ token: string }>("/api/auth/login", { body: { phone, password: pw } });
-    tokenStore.set(r.token);
+    await api("/api/auth/login", { body: { phone, password: pw } }); // sets the demo sign-in cookie
     window.location.hash = "#/";
     window.location.reload();
   }

@@ -6,7 +6,10 @@ import { TERMS } from "../terms";
 import DEFAULTS from "./messageDefaults.json";
 
 type Role = "owner" | "staff" | "trainer" | "member";
-interface U { id: number; name: string; phone: string; email: string | null; pw: string; role: Role; is_active: boolean }
+interface U { id: number; name: string; phone: string; email: string | null; pw: string; role: Role; is_active: boolean;
+  /** raised when every sign-in must end; missing in older saved demos */ tv?: number; recovery?: { code: string; at: string } | null }
+/** one signed-in browser (the demo keeps its "cookie" in localStorage) */
+interface DS { id: number; user_id: number; device: string; created_at: string; last_used_at: string; revoked: boolean; secret: string }
 interface Adm { guardian_name: string | null; qualification: string | null; purpose: string | null; preferred_timings: string | null; height_cm: number | null; weight_kg: number | null;
   photo: string | null; signature: string | null; terms_accepted_at: string; signed_name?: string | null; health_note?: string | null }
 /** a QR join request: the visitor's form, waiting for the owner (demo keeps the token itself; the server keeps a hash) */
@@ -38,7 +41,7 @@ interface DB {
   log?: { id: number; at: string; user_id: number | null; action: string; entity: string; entity_id: number | null;
     before: Record<string, unknown> | null; after: Record<string, unknown> | null; reason: string | null }[];
   /** WhatsApp (added later; older saved demos start without them) */
-  msgs?: ML[]; tpl?: Record<string, string>; msgSet?: { msg_lang: Lang; before: number[]; after: number[]; upi: boolean };
+  msgs?: ML[]; tpl?: Record<string, string>; sessions?: DS[]; msgSet?: { msg_lang: Lang; before: number[]; after: number[]; upi: boolean };
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
@@ -339,12 +342,118 @@ export const demoToken = () => kioskToken();
 export const demoMembers = () => db.members.map((m) => ({ id: m.id, name: userOf(m).name, phone: userOf(m).phone, status: status(m).status }));
 
 /* ---------------- router ---------------- */
+/* ---------------- signing in (mirror backend/app/auth.py and routers/auth.py) ---------------- */
+const COOKIE = "sv_demo_refresh";  // stands in for the HttpOnly cookie
+const cookie = { get: () => { try { return localStorage.getItem(COOKIE); } catch { return null; } },
+  set: (v: string | null) => { try { v ? localStorage.setItem(COOKIE, v) : localStorage.removeItem(COOKIE); } catch { /* private mode */ } } };
+const failures = new Map<string, number>();  // in memory: a reload forgets them (the real app keeps them 15 minutes)
+const COMMON_PW = ["12345678", "123456789", "1234567890", "password", "password1", "password123", "qwerty123", "iloveyou", "11111111",
+  "00000000", "87654321", "abcd1234", "admin123", "admin@123", "welcome1", "welcome123", "gym12345", "gym@1234", "india123", "omsairam"];
+function pwProblem(phone: string, pw: string) {
+  if (pw.length < 8) return "Use at least 8 characters.";
+  if (pw === phone) return "Don't use your mobile number as the password.";
+  const low = pw.toLowerCase();
+  if (COMMON_PW.includes(low) || ["change-me", "dev-secret", "admin123", "password", "123456"].some((w) => low.includes(w)) || new Set(pw).size === 1)
+    return "That password is too easy to guess. Pick another.";
+  return null;
+}
+function deviceLabel(ua: string) {
+  const b = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /Chrome\/|CriOS/.test(ua) ? "Chrome" : /Firefox\/|FxiOS/.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "";
+  const o = /Android/.test(ua) ? "Android" : /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Windows/.test(ua) ? "Windows" : /Macintosh/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "";
+  return !b && !o ? "Unknown device" : `${b || "Browser"} on ${o || "a computer"}`;
+}
+const secret = () => Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+const access = (u: U, sid: number) => `demo:${u.id}:${sid}:${u.tv ?? 0}`;
+function signIn(u: U) {
+  const sessions = (db.sessions ??= []);
+  if (u.role === "owner" && !sessions.some((x) => x.user_id === u.id)) // so the owner's list isn't empty
+    sessions.push({ id: nid(), user_id: u.id, device: "Chrome on Windows", created_at: atStamp(Date.now() - 6 * 86400000), last_used_at: atStamp(Date.now() - 86400000), revoked: false, secret: secret() });
+  const s: DS = { id: nid(), user_id: u.id, device: deviceLabel(navigator.userAgent), created_at: nowStamp(), last_used_at: nowStamp(), revoked: false, secret: secret() };
+  sessions.push(s);
+  cookie.set(`${s.id}.${s.secret}`);
+  return { token: access(u, s.id), user: userOut(u), expires_in: 3600 };
+}
+function endAll(u: U, keep?: number) {
+  u.tv = (u.tv ?? 0) + 1;
+  for (const x of db.sessions ?? []) if (x.user_id === u.id && x.id !== keep) x.revoked = true;
+}
+function cookieSession() {
+  const [sid, sec] = (cookie.get() ?? "").split(".");
+  return (db.sessions ?? []).find((x) => x.id === Number(sid) && x.secret === sec && !x.revoked) ?? null;
+}
 function me(token: string | null): U {
-  const id = token?.startsWith("demo:") ? Number(token.slice(5)) : NaN;
-  const u = db.users.find((x) => x.id === id);
-  if (!u) fail(401, "Not logged in");
-  if (!u!.is_active) fail(401, "Account disabled");
+  const [tag, id, sid, tv] = (token ?? "").split(":");
+  if (tag !== "demo") fail(401, "Not logged in");
+  const u = db.users.find((x) => x.id === Number(id));
+  if (!u || !u.is_active) fail(401, "Account disabled");
+  const s = (db.sessions ?? []).find((x) => x.id === Number(sid));
+  if (!s || s.revoked || s.user_id !== u!.id || Number(tv) !== (u!.tv ?? 0)) fail(401, "Session expired, please log in again");
+  s!.last_used_at = nowStamp();
   return u!;
+}
+function authOpen(M_: string, b1: string, b: Body): unknown {
+  if (b1 === "login") {
+    const ph = cleanPhone(String(b.phone));
+    if ((failures.get(ph) ?? 0) >= 5) fail(429, "Too many attempts. Try again in 15 minutes.");
+    const u = db.users.filter((x) => x.phone === ph).sort((x, y) => Number(x.role === "member") - Number(y.role === "member") || x.id - y.id)[0];
+    if (!u || u.pw !== b.password) { failures.set(ph, (failures.get(ph) ?? 0) + 1); fail(401, "Wrong mobile number or password."); }
+    if (!u!.is_active) fail(403, "Your account is disabled. Please contact the gym.");
+    if (u!.role === "member" && !MEMBER_APP) fail(403, "The member app is coming soon. Please contact the front desk.");
+    failures.delete(ph);
+    return signIn(u!);
+  }
+  if (b1 === "refresh") {
+    const s = cookieSession(), u = s && db.users.find((x) => x.id === s.user_id);
+    if (!s || !u || !u.is_active || (u.role === "member" && !MEMBER_APP)) { cookie.set(null); fail(401, "Please sign in again."); }
+    s!.secret = secret(); s!.last_used_at = nowStamp();
+    cookie.set(`${s!.id}.${s!.secret}`);
+    return { token: access(u!, s!.id), user: userOut(u!), expires_in: 3600 };
+  }
+  if (b1 === "logout") { const s = cookieSession(); if (s) s.revoked = true; cookie.set(null); return { ok: true }; }
+  if (b1 === "recover" && M_ === "POST") {
+    const ph = cleanPhone(String(b.phone)), key = `recover:${ph}`;
+    if ((failures.get(key) ?? 0) >= 5) fail(429, "Too many attempts. Try again in 15 minutes.");
+    const o = db.users.find((x) => x.phone === ph && x.role === "owner");
+    const norm = (c: string) => c.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (!o || !o.recovery || norm(String(b.code ?? "")) !== norm(o.recovery.code) || !o.is_active) {
+      failures.set(key, (failures.get(key) ?? 0) + 1); fail(400, "That mobile number and recovery code don't match.");
+    }
+    const problem = pwProblem(o!.phone, String(b.new_password ?? ""));
+    if (problem) fail(400, problem);
+    o!.pw = String(b.new_password); endAll(o!); o!.recovery = null;
+    logIt(o!.id, "password_recovered", "user", o!.id, null, null);
+    return signIn(o!);
+  }
+  return undefined;
+}
+function authSignedIn(M_: string, u: U, token: string | null, b1: string, b2: string, b: Body): unknown {
+  const sid = Number((token ?? "").split(":")[2]);
+  if (b1 === "me") return userOut(u);
+  if (b1 === "password") {
+    if (b.old_password !== u.pw) fail(400, "Current password is wrong.");
+    const problem = pwProblem(u.phone, String(b.new_password ?? ""));
+    if (problem) fail(400, problem);
+    u.pw = String(b.new_password); endAll(u, sid); logIt(u.id, "password_change", "user", u.id, null, null);
+    return { ok: true, token: access(u, sid) };
+  }
+  if (b1 === "sessions" && M_ === "GET")
+    return (db.sessions ?? []).filter((x) => x.user_id === u.id && !x.revoked).sort((x, y) => y.last_used_at.localeCompare(x.last_used_at))
+      .map((x) => ({ id: x.id, device: x.device, created_at: x.created_at, last_used_at: x.last_used_at, this_device: x.id === sid }));
+  if (b1 === "sessions" && M_ === "DELETE") {
+    const s = (db.sessions ?? []).find((x) => x.id === Number(b2) && x.user_id === u.id && !x.revoked) ?? fail(404, "That sign-in was not found.");
+    s.revoked = true; return { ok: true };
+  }
+  if (b1 === "logout-all") { endAll(u, sid); logIt(u.id, "logout_all", "user", u.id, null, null); return { ok: true, token: access(u, sid) }; }
+  if (b1 === "recovery-code") {
+    need(u, "owner");
+    if (M_ === "GET") return { has_code: !!u.recovery, made_at: u.recovery?.at ?? null };
+    if (b.password !== u.pw) fail(400, "Password is wrong.");
+    const L = "23456789ABCDEFGHJKMNPQRSTUVWXYZ", raw = Array.from({ length: 12 }, () => L[Math.floor(Math.random() * L.length)]).join("");
+    const code = `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}`;
+    u.recovery = { code, at: nowStamp() }; logIt(u.id, "recovery_code_made", "user", u.id, null, null);
+    return { code };
+  }
+  return fail(404, "Not found");
 }
 const need = (u: U, ...roles: Role[]) => { if (!roles.includes(u.role)) fail(403, "You don't have access to this"); };
 const STAFF: Role[] = ["owner", "staff"], ALL: Role[] = ["owner", "staff", "trainer"];
@@ -366,13 +475,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   const [a, b1, b2, b3] = s;
   const M_ = method;
   if (a === "public" && b1 === "gym") return { gym_name: db.gym.gym_name, phone: db.gym.phone, address: db.gym.address, timings: db.gym.timings, member_app: MEMBER_APP };
-  if (a === "auth" && b1 === "login") {
-    const u = db.users.find((x) => x.phone === cleanPhone(String(b.phone)));
-    if (!u || u.pw !== b.password) fail(401, "Wrong phone number or password");
-    if (!u!.is_active) fail(403, "Your account is disabled. Please contact the gym.");
-    if (u!.role === "member" && !MEMBER_APP) fail(403, "The member app is coming soon. Please contact the front desk.");
-    return { token: `demo:${u!.id}`, user: userOut(u!) };
-  }
+  if (a === "auth" && ["login", "refresh", "logout", "recover"].includes(b1)) return authOpen(M_, b1, b);
   if (a === "public" && b1 === "join" && b2) return publicJoin(M_, decodeURIComponent(b2), b);
   const u = me(token);
   if (a === "join-requests") { need(u, ...STAFF); return joinRequests(M_, u, b1, b2, q, b); }
@@ -385,18 +488,23 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     }
     return db.terms;
   }
-  if (a === "auth" && b1 === "me") return userOut(u);
-  if (a === "auth" && b1 === "password") { if (b.old_password !== u.pw) fail(400, "Current password is wrong"); u.pw = String(b.new_password); return { ok: true, token }; }
+  if (a === "auth") return authSignedIn(M_, u, token, b1, b2, b);
 
   if (a === "users") {
     need(u, ...STAFF);
     if (!b1 && M_ === "GET") return db.users.filter((x) => x.role !== "member" && (!q.get("role") || x.role === q.get("role"))).map(userOut);
     need(u, "owner");
     if (!b1) { const ph = cleanPhone(String(b.phone)); phoneOk(ph); if (db.users.some((x) => x.phone === ph)) fail(409, "This phone number is already registered");
+      const problem = pwProblem(ph, String(b.password ?? "")); if (problem) fail(400, problem);
       const nu: U = { id: nid(), name: String(b.name), phone: ph, email: null, pw: String(b.password), role: b.role as Role, is_active: true }; db.users.push(nu); return userOut(nu); }
     const t = db.users.find((x) => x.id === Number(b1)) ?? fail(404, "User not found");
     if (t.id === u.id && b.is_active === false) fail(400, "You can't disable your own account");
-    Object.assign(t, b); return userOut(t);
+    const { password, ...rest } = b as Body & { password?: string };
+    if (password) { const problem = pwProblem(t.phone, password); if (problem) fail(400, problem); t.pw = password; endAll(t); }
+    const wasActive = t.is_active;
+    Object.assign(t, rest);
+    if (wasActive && !t.is_active) endAll(t);
+    return userOut(t);
   }
 
   if (a === "plans") {
