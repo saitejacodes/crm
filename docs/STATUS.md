@@ -15,7 +15,7 @@
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
 | 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
 | 7. Login | Done, checker fixes in | `f0f2157`, `18d9d3f` |
-| 8. Machine hardening | Done, waiting for review | (this commit) |
+| 8. Machine hardening | Done, checker fixes in | `1fc061e`, (this commit) |
 | 9. Hosting prep | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -72,6 +72,25 @@ The machine model number is still missing (question 2). Everything here works wi
 - Frontend: type check, real build and demo build pass.
 - One older test now gives its member a fingerprint backup, because the new last-moment check rightly refused to send a removal without one.
 - Demo at 360px: the refused list with Retry (refused while Off, then sent), and Test one member through to "Done".
+
+### Checker fixes (after the review)
+The checker found no way for a removal to break Rule 3. It found ways a **paid member could be left off the machine without anyone seeing**, which are fixed:
+- **An add sent with fingerprints** and never confirmed: the add was dropped as "replaced" by its own fingerprint command, so only the fingerprint went again. The add now goes again too. The "newer command" rule is gone; the last-moment check decides instead (new test).
+- **Busy machine:** the 3 tries were used up in 30 seconds. Now a busy or refused change waits 5 minutes between tries. After the last try, the hourly check queues it again on its own, so a paid member never stays off the machine. A removal that failed is likewise tried again later, still under Rule 3 (new test).
+- **Adds are checked at the last moment too:** an add queued while the machine was offline isn't sent if the plan ended meanwhile (new test).
+- **Repeated answers:** the machine repeating "done" for Read users no longer queues everyone again (new test). A late "removed" answer after the member renewed and was added back no longer drops them from the app's copy of the machine (new test). A late "added" answer marks the member as on the machine.
+- **Undoing a payment** while an add was waiting for its next try no longer marks the member as "not on the machine", since it may have reached it.
+- **Debug log:** machine PINs (`Passwd`), card numbers and photo data are hidden too, and only machines you added are logged. The export swaps names and machine IDs for made-up ones, so a file can become a test case without real member data (`--keep-names` keeps them for your own look). MACHINE.md now says to read the file before committing it (new test).
+- **Refused list:** shows each change once (its latest try), and hides changes that are no longer needed or have since gone through. "Tried 0 times" no longer shows for old rows.
+- **Big uploads** are read in pieces and stop at 10 MB even when the machine doesn't say the size. A punch batch is checked against known punches in one query, not one per line, so the machine's first upload of its whole history is fast.
+- Codes -1004 and -1006 (data too long) are no longer retried.
+- MACHINE.md:
+  - it says which rule allows a removal when the app put the person there itself;
+  - switching to "Add paid members" sends every paid member, not only the test one;
+  - an upload over 10 MB makes the machine re-send it.
+
+Not changed:
+- One broken byte in a UTF-8 upload makes the app read the whole batch as GBK (Chinese), so non-English names in that one batch come out wrong. Machines don't mix the two.
 
 ### Notes
 - The return-code meanings follow the ZKTeco PUSH protocol as commonly documented. They must be confirmed on the real model; `docs/MACHINE.md` says how.
@@ -663,7 +682,7 @@ Not changed:
   - Staff are not made to change the password the owner set at their next sign-in (plan item 5). See question 74.
 
 - Prompt 8:
-  - Staff still see the Machine page, but not the refused list, Retry or Test one member (owner only).
+  - The Machine page is owner only, so staff see none of it (no refused list, Retry or Test one member).
   - No alerts to staff or trainers about refused changes; the member app has no "you're on the machine" status.
 
 ---
@@ -781,3 +800,5 @@ Not changed:
 82. **Machine clock:** is it set to the right time (IST)? Should the app ever set it? (beyond the plan)
 83. **Faces or cards:** does the machine also read faces or cards, or only fingerprints? Face data is saved differently.
 84. **Fake punches:** anyone who knows the machine's serial number could send made-up punches. Add a secret check later? (beyond the plan)
+85. **Refused adds:** when the machine keeps refusing to add a paid member, the app tries again by itself every hour. OK, or should it wait for your Retry?
+86. **Removals:** should the app only remove someone it has actually seen on the machine (after Read users)? That is safer, but people the app added itself would stay on the machine after their plan ends, until the next Read users.

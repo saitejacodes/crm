@@ -34,6 +34,7 @@ log = logging.getLogger("app.device")
 SWEEP_EVERY = timedelta(hours=1)
 ONLINE_WITHIN = timedelta(minutes=10)  # the Machine page and the Today warning use the same window
 RESEND_AFTER = timedelta(minutes=10)  # sent but never confirmed (machine rebooted, network dropped)
+RETRY_WAIT = timedelta(minutes=5)  # a busy or refused change waits this long before its next try
 
 
 PIN_RE = re.compile(r"^[A-Za-z0-9]{1,20}$")
@@ -55,7 +56,7 @@ RESULT_TEXT = {
     -1003: "The machine was busy",
     -1005: "The machine was busy",
 }
-NO_RETRY = {-1, -2, -9, -11, -12, -1001, -1002}  # sending the same thing again won't help
+NO_RETRY = {-1, -2, -9, -11, -12, -1001, -1002, -1004, -1006}  # sending the same thing again won't help
 APP_TEXT = {  # failures the app recorded itself
     "no_reply": "The machine never answered",
     "not_safe": "Not sent: removing them is no longer safe",
@@ -177,11 +178,12 @@ def withdraw_unsent_adds(db: Session, member: Member) -> int:
         DeviceCommand.command.like("DATA UPDATE USERINFO%"))).all()
     for c in rows:
         c.status, c.return_code = "failed", "payment_undone"
+    sent_before = any((c.attempts or 0) > 0 for c in rows)  # waiting for another try: it may be on the machine
     on_machine = db.scalar(select(DeviceUser.id).where(DeviceUser.member_id == member.id).limit(1)) is not None or \
         db.scalar(select(DeviceCommand.id).where(
             DeviceCommand.member_id == member.id, DeviceCommand.status.in_(("sent", "done")),
             DeviceCommand.command.like("DATA UPDATE USERINFO%")).limit(1)) is not None
-    if rows and not on_machine:
+    if rows and not on_machine and not sent_before:
         member.device_enabled = None
     return len(rows)
 
@@ -319,43 +321,51 @@ def _kv(body: str) -> dict[str, str]:
 
 
 def handle_attlog(db: Session, d: Device, text: str) -> int:
-    """Punches. A machine re-sends a batch it isn't sure we got, so a punch we already hold is skipped."""
-    n = 0
-    seen: set[tuple[int, object]] = set()
-    batch: set[tuple[str, datetime]] = set()
+    """Punches. A machine re-sends a batch it isn't sure we got, so a punch we already hold is skipped.
+    The first upload can be the machine's whole history, so known punches and members are looked up once."""
+    lines: list[tuple[str, datetime, object]] = []
     for line in text.splitlines():
         parts = line.strip().split("\t")
-        if len(parts) < 2 or not parts[0]:
+        if len(parts) < 2 or not parts[0].strip():
             continue
-        pin, ts = parts[0].strip(), parts[1].strip()
+        pin, ts = parts[0].strip()[:20], parts[1].strip()
         try:
             # the machine's clock is set to gym time and sends no time zone
             local = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=settings.tz)
         except ValueError:
             continue
-        at, day = local.astimezone(timezone.utc), local.date()
-        if (pin, at) in batch or db.scalar(select(Punch.id).where(
-                Punch.device_id == d.id, Punch.pin == pin[:20], Punch.punched_at == at).limit(1)):
+        lines.append((pin, local.astimezone(timezone.utc), local.date()))
+    if not lines:
+        return 0
+    known = {(p, at.astimezone(timezone.utc)) for p, at in db.execute(select(Punch.pin, Punch.punched_at).where(
+        Punch.device_id == d.id, Punch.punched_at >= min(x[1] for x in lines),
+        Punch.punched_at <= max(x[1] for x in lines)))}
+    members: dict[str, Member | None] = {}
+    results: dict[int, str] = {}
+    seen: set[tuple[int, object]] = set()
+    n = 0
+    for pin, at, day in lines:
+        if (pin, at) in known:
             continue
-        batch.add((pin, at))
+        known.add((pin, at))
         n += 1
-        member = _member_by_pin(db, pin)
+        if pin not in members:
+            members[pin] = _member_by_pin(db, pin)
+        member = members[pin]
         if member is None:
-            db.add(Punch(device_id=d.id, pin=pin[:20], punched_at=at, result="unknown"))
+            db.add(Punch(device_id=d.id, pin=pin, punched_at=at, result="unknown"))
             continue
         if member.device_enabled is None:
             member.device_enabled = True  # enrolled on the machine before this app: it is on there
-        if not member.user.is_active:
-            result = "disabled"
-        elif member_status(member)["status"] in ("expired", "new"):
-            result = "expired"
-        else:
-            result = "ok"
+        if member.id not in results:
+            results[member.id] = ("disabled" if not member.user.is_active
+                                  else "expired" if member_status(member)["status"] in ("expired", "new") else "ok")
+        result = results[member.id]
         db.add(Punch(device_id=d.id, pin=pin, member_id=member.id, punched_at=at, result=result))
         key = (member.id, day)
         if result == "ok" and key not in seen:
             seen.add(key)
-            exists = db.scalar(select(Attendance).where(Attendance.member_id == member.id, Attendance.day == day))
+            exists = db.scalar(select(Attendance.id).where(Attendance.member_id == member.id, Attendance.day == day))
             if not exists:
                 db.add(Attendance(member_id=member.id, day=day, check_in_at=at, method="finger"))
     return n
@@ -531,12 +541,12 @@ def still_wanted(db: Session, c: DeviceCommand) -> tuple[bool, str]:
         return False, "machine sync is off"
     if not member.device_pin or _cmd_pin(c) != member.device_pin:
         return False, "their machine ID has changed"
-    holder = _holder(db, db.get(Device, c.device_id), member.device_pin)
-    if holder is not None and holder.member_id != member.id:
-        return False, "that machine ID belongs to someone else on the machine"
     d = db.get(Device, c.device_id)
     if d is None or not d.is_active:
         return False, "the machine was removed"
+    holder = _holder(db, d, member.device_pin)
+    if holder is not None and holder.member_id != member.id:
+        return False, "that machine ID belongs to someone else on the machine"
     if c.command.startswith("DATA DELETE"):
         if mode != "full":
             return False, "the app only adds people right now"
@@ -552,35 +562,49 @@ def still_wanted(db: Session, c: DeviceCommand) -> tuple[bool, str]:
     return True, ""
 
 
+def _not_wanted(db: Session, c: DeviceCommand) -> None:
+    """Things changed since it was queued (renewed, plan ended, mode or ID changed): it never goes (again)."""
+    c.status, c.return_code = "failed", "not_safe" if c.command.startswith("DATA DELETE") else "not_needed"
+    if c.command.startswith("DATA UPDATE USERINFO") and c.member_id is not None and not _add_maybe_on_machine(db, c.member_id):
+        db.get(Member, c.member_id).device_enabled = None  # never reached the machine: the next check decides afresh
+
+
+def _add_maybe_on_machine(db: Session, member_id: int) -> bool:
+    """Has an "add" for this member reached a machine, or might it have (sent, even if never confirmed)?"""
+    return db.scalar(select(DeviceCommand.id).where(
+        DeviceCommand.member_id == member_id, DeviceCommand.command.like("DATA UPDATE USERINFO%"),
+        or_(DeviceCommand.status.in_(("sent", "done")), DeviceCommand.attempts > 0)).limit(1)) is not None
+
+
 def _give_up_or_retry(db: Session, c: DeviceCommand, code: str) -> None:
-    """A command failed or was never confirmed: send it again later, or stop and show it to the owner."""
+    """A command failed or was never confirmed: send it again a little later, or stop and show it to the owner."""
     n = int(code) if code.lstrip("-").isdigit() else None
     ok, why = still_wanted(db, c)
-    if not ok:  # things changed since it was queued (renewed, plan ended, mode changed): don't send it again
-        c.status, c.return_code = "failed", "not_safe" if c.command.startswith("DATA DELETE") else "not_needed"
-    elif ok and c.attempts < MAX_TRIES and n not in NO_RETRY:
-        c.status, c.return_code = "pending", code
+    if not ok:
+        _not_wanted(db, c)
+    elif c.attempts < MAX_TRIES and n not in NO_RETRY:
+        c.status, c.return_code = "pending", code  # waits RETRY_WAIT after the last send (next_commands)
     else:
         c.status, c.return_code = "failed", code
-        if c.member_id is not None:
-            log.warning("Machine command %s for member %s failed after %s tries: %s",
-                        c.id, c.member_id, c.attempts, result_text(code))
+        log.warning("Machine command %s for member %s failed after %s tries: %s",
+                    c.id, c.member_id, c.attempts, result_text(code))
+        member = db.get(Member, c.member_id) if c.member_id is not None else None
+        # the hourly check tries again later (a paid member must not stay off the machine, and someone whose
+        # removal failed is still on it). The Refused list shows the latest failure.
+        if member is not None and c.command.startswith("DATA UPDATE USERINFO"):
+            member.device_enabled = None
+        elif member is not None and c.command.startswith("DATA DELETE"):
+            member.device_enabled = True
 
 
 def _requeue_unconfirmed(db: Session, d: Device) -> None:
-    """A command the machine took but never confirmed goes out again, unless a newer command for the
-    same member has replaced it (re-sending an old "add" after a newer "remove" would let them back in)."""
+    """A command the machine took but never confirmed goes out again, if it is still right. still_wanted
+    stops an old "add" for someone whose plan has since ended, or an old "remove" for someone who renewed."""
     stale = db.scalars(select(DeviceCommand).where(
         DeviceCommand.device_id == d.id, DeviceCommand.status == "sent",
         DeviceCommand.sent_at < now_utc() - RESEND_AFTER)).all()
     for c in stale:
-        newer = c.member_id is not None and db.scalar(select(DeviceCommand.id).where(
-            DeviceCommand.device_id == d.id, DeviceCommand.member_id == c.member_id,
-            DeviceCommand.id > c.id).limit(1))
-        if newer:
-            c.status, c.return_code = "failed", "replaced"
-        else:
-            _give_up_or_retry(db, c, "no_reply")
+        _give_up_or_retry(db, c, "no_reply")
 
 
 def next_commands(db: Session, d: Device, limit: int = 20) -> str:
@@ -590,7 +614,10 @@ def next_commands(db: Session, d: Device, limit: int = 20) -> str:
         db.flush()
     _requeue_unconfirmed(db, d)
     db.flush()
-    q = select(DeviceCommand).where(DeviceCommand.device_id == d.id, DeviceCommand.status == "pending")
+    q = select(DeviceCommand).where(
+        DeviceCommand.device_id == d.id, DeviceCommand.status == "pending",
+        # a change the machine was busy for (or never answered) waits a few minutes before its next try
+        or_(DeviceCommand.sent_at.is_(None), DeviceCommand.sent_at < now_utc() - RETRY_WAIT))
     # a command queued under an earlier mode waits until the mode allows it (never sent behind the owner's back)
     mode = sync_mode(db)
     if mode == "off":
@@ -599,12 +626,12 @@ def next_commands(db: Session, d: Device, limit: int = 20) -> str:
         q = q.where(not_(DeviceCommand.command.like("DATA DELETE%")))
     cmds = []
     for c in db.scalars(q.order_by(DeviceCommand.id).limit(limit)):
-        if c.command.startswith("DATA DELETE"):
-            ok, why = still_wanted(db, c)
-            if not ok:  # never sent: Rule 3, checked again at the last moment
-                c.status, c.return_code = "failed", "not_safe"
-                log.warning("Did not send machine command %s: %s", c.id, why)
-                continue
+        # checked again at the last moment: Rule 3 for removals, and no add for a plan that ended meanwhile
+        ok, why = still_wanted(db, c)
+        if not ok:
+            _not_wanted(db, c)
+            log.warning("Did not send machine command %s: %s", c.id, why)
+            continue
         cmds.append(c)
     if not cmds:
         return "OK"
@@ -625,6 +652,8 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
         code = fields.get("Return", "")[:20]
         n_code = int(code) if code.lstrip("-").isdigit() else None
         gone = n_code == -10 and c.command.startswith("DATA DELETE")  # already off the machine
+        if c.status == "done":
+            continue  # the same answer again: it already counted
         if (n_code is not None and n_code >= 0) or gone:
             c.status, c.return_code = "done", code  # even late: the machine has it, so record the truth
         elif c.status in ("sent", "pending"):
@@ -632,14 +661,22 @@ def handle_cmd_results(db: Session, d: Device, text: str) -> int:
             continue
         else:
             continue  # a late failure for something already settled changes nothing
-        if c.status == "done" and c.command == "DATA QUERY USERINFO":
+        if c.command == "DATA QUERY USERINFO":
             db.flush()
             push_all_members(db, d)  # read finished: now it's safe to add who is missing
-        elif c.status == "done" and c.command.startswith("DATA DELETE USERINFO") and c.member_id:
-            pin = _kv(c.command.split(" ", 3)[-1]).get("PIN")
-            for du in db.scalars(select(DeviceUser).where(DeviceUser.device_id == d.id, DeviceUser.pin == pin,
-                                                         DeviceUser.member_id == c.member_id)):
-                db.delete(du)  # they are off the machine now; keep our copy of the machine true
+        elif c.command.startswith("DATA UPDATE USERINFO") and c.member_id:
+            member = db.get(Member, c.member_id)
+            if member is not None and member.device_pin == _cmd_pin(c):
+                member.device_enabled = True  # it is on the machine, whatever happened in between
+        elif c.command.startswith("DATA DELETE USERINFO") and c.member_id:
+            pin = _cmd_pin(c)
+            re_added = db.scalar(select(DeviceCommand.id).where(
+                DeviceCommand.device_id == d.id, DeviceCommand.member_id == c.member_id, DeviceCommand.id > c.id,
+                DeviceCommand.command.like("DATA UPDATE USERINFO%"), DeviceCommand.status.in_(("sent", "done"))).limit(1))
+            if not re_added:  # a renewal's add after this removal put them back: keep our copy as it is
+                for du in db.scalars(select(DeviceUser).where(DeviceUser.device_id == d.id, DeviceUser.pin == pin,
+                                                             DeviceUser.member_id == c.member_id)):
+                    db.delete(du)  # they are off the machine now; keep our copy of the machine true
         n += 1
     return n
 
@@ -673,16 +710,18 @@ def command_what(command: str) -> str:
 # ---------------- the raw debug log (ICLOCK_DEBUG) ----------------
 
 LOG_DAYS = 7
-_TEMPLATE = re.compile(r"\b(TMP|Tmp|Template)=([^\t\r\n]{33,})")
+_TEMPLATE = re.compile(r"\b(TMP|Tmp|Template|Content)=([^\t\r\n]{33,})")
+_SECRET = re.compile(r"\b(Passwd|Password|Card)=([^\t\r\n]+)")
 
 
 def _redact(text: str) -> str:
-    """Fingerprints are never written to the debug log, only their length."""
-    return _TEMPLATE.sub(lambda m: f"{m.group(1)}=<{len(m.group(2))} chars>", text)
+    """Fingerprints and photos are never written to the debug log (only their length), nor machine PINs or cards."""
+    text = _TEMPLATE.sub(lambda m: f"{m.group(1)}=<{len(m.group(2))} chars>", text)
+    return _SECRET.sub(lambda m: f"{m.group(1)}=<hidden>", text)
 
 
 def debug_log(db: Session, d: Device, method: str, path: str, query: str, body: str, reply: str) -> None:
-    if not settings.iclock_debug or d.id is None:  # only machines we keep a row for (not made-up serials)
+    if not settings.iclock_debug or d.id is None or not d.is_active:  # only machines the owner added
         return
     db.query(IclockLog).filter(IclockLog.at < now_utc() - timedelta(days=LOG_DAYS)).delete(synchronize_session=False)
     db.add(IclockLog(serial=d.serial, method=method, path=path[:40], query=query[:400],

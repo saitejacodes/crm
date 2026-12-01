@@ -34,6 +34,14 @@ def paid_member_on_machine(client, owner, mode="add_only"):
     return m
 
 
+def wait_retry():
+    """Let the few minutes between tries pass."""
+    with SessionLocal() as db:
+        for c in db.query(DeviceCommand).filter(DeviceCommand.sent_at.is_not(None)):
+            c.sent_at = c.sent_at - timedelta(minutes=6)
+        db.commit()
+
+
 def cmd(cid):
     with SessionLocal() as db:
         c = db.get(DeviceCommand, cid)
@@ -101,12 +109,93 @@ def test_failed_command_explained_and_retried_three_times(client, owner):
         out = device_cmds(client)
         assert "DATA UPDATE USERINFO" in out, n
         ids = answer(client, out, -1003)  # busy: worth trying again
+        assert device_cmds(client) == "OK"  # but not straight away: a few minutes later
+        wait_retry()
     assert device_cmds(client) == "OK"  # gave up after the third try
     c = cmd(ids[0])
     assert c.status == "failed" and c.attempts == 3 and c.return_code == "-1003"
     rows = client.get("/api/devices/commands", headers=owner).json()
     assert rows[0]["meaning"] == "The machine was busy" and rows[0]["attempts"] == 3
     assert rows[0]["what"] == "Add to machine" and rows[0]["member"]["id"] == m["id"]
+
+
+def test_paid_member_left_off_is_tried_again_by_the_hourly_check(client, owner):
+    m = paid_member_on_machine(client, owner)
+    for _ in range(3):
+        answer(client, device_cmds(client), -1003)
+        wait_retry()
+    assert device_cmds(client) == "OK"
+    from app.models import Member
+    with SessionLocal() as db:
+        assert db.get(Member, m["id"]).device_enabled is None  # not on the machine as far as we know
+    client.post("/api/devices/sync", headers=owner)  # what the hourly check does
+    assert "DATA UPDATE USERINFO" in device_cmds(client)
+
+
+def test_unconfirmed_add_with_fingerprint_is_sent_again_with_it(client, owner):
+    """The add and its fingerprint went out together and neither was confirmed: both go again."""
+    set_sync_mode("add_only")
+    m = add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    with SessionLocal() as db:
+        db.add(FingerTemplate(member_id=m["id"], fid=1, kind="FP", raw=f"PIN={m['id']}\tFID=1\tTMP=QUJD"))
+        db.commit()
+    add_read_machine(client, owner)
+    first = device_cmds(client)
+    assert "DATA UPDATE USERINFO" in first and "DATA UPDATE FINGERTMP" in first
+    with SessionLocal() as db:
+        for c in db.query(DeviceCommand).filter_by(status="sent"):
+            c.sent_at = now_utc() - timedelta(minutes=16)
+        db.commit()
+    again = device_cmds(client)
+    assert "DATA UPDATE USERINFO" in again and "DATA UPDATE FINGERTMP" in again
+
+
+def test_add_not_sent_after_the_plan_ended(client, owner):
+    """Queued while the machine was offline; the plan ended before it came back."""
+    m = paid_member_on_machine(client, owner)
+    _expire(m["id"])
+    assert "USERINFO" not in device_cmds(client)
+    from app.models import Member
+    with SessionLocal() as db:
+        c = db.scalars(select(DeviceCommand).where(DeviceCommand.command.like("DATA UPDATE USERINFO%"))).one()
+        assert (c.status, c.return_code) == ("failed", "not_needed")
+        assert db.get(Member, m["id"]).device_enabled is None  # it never reached the machine
+    assert client.get("/api/devices/commands", headers=owner).json() == []  # nothing for the owner to do
+
+
+def test_repeated_read_answer_adds_nobody_twice(client, owner):
+    set_sync_mode("add_only")
+    add_member(client, owner, plan_id=plan_id(client, owner), payment_method="cash")
+    client.post("/api/devices", headers=owner, json={"serial": SN})
+    client.get(f"/iclock/cdata?SN={SN}")
+    out = device_cmds(client)
+    read_id = next(line.split(":")[1] for line in out.splitlines() if "QUERY USERINFO" in line)
+    ack_all(client, out)
+    ack_all(client, device_cmds(client))  # the adds went and were done
+    client.post(f"/iclock/devicecmd?SN={SN}", content=f"ID={read_id}&Return=0&CMD=DATA")  # the same answer again
+    with SessionLocal() as db:
+        assert db.query(DeviceCommand).filter(DeviceCommand.command.like("DATA UPDATE USERINFO%")).count() == 1
+
+
+def test_late_removal_answer_after_renewal_keeps_our_copy(client, owner):
+    m = backed_up_and_expired(client, owner)
+    client.post(f"/iclock/cdata?SN={SN}&table=USERINFO", content=f"PIN={m['id']}\tName=Ravi\tPri=0\n")
+    client.post("/api/devices/sync", headers=owner)
+    out = device_cmds(client)
+    del_id = int(next(line.split(":")[1] for line in out.splitlines() if "DELETE" in line))
+    with SessionLocal() as db:  # renewed while the machine was quiet
+        from app.models import Membership
+        for ms in db.query(Membership).filter_by(member_id=m["id"]):
+            ms.start_date += timedelta(days=40)
+            ms.end_date += timedelta(days=40)
+        db.get(DeviceCommand, del_id).sent_at = now_utc() - timedelta(minutes=16)
+        db.commit()
+    client.post("/api/devices/sync", headers=owner)
+    ack_all(client, device_cmds(client))  # the renewal's add is done
+    client.post(f"/iclock/devicecmd?SN={SN}", content=f"ID={del_id}&Return=0&CMD=DATA")  # then the old removal's answer
+    from app.models import DeviceUser
+    with SessionLocal() as db:
+        assert [(u.pin, u.member_id) for u in db.scalars(select(DeviceUser))] == [(str(m["id"]), m["id"])]
 
 
 def test_machine_full_is_not_retried(client, owner):
@@ -124,7 +213,7 @@ def test_unconfirmed_command_gives_up_after_three_sends(client, owner):
         assert "DATA UPDATE USERINFO" in device_cmds(client), n
         with SessionLocal() as db:
             for c in db.query(DeviceCommand).filter_by(status="sent"):
-                c.sent_at = now_utc() - timedelta(minutes=11)
+                c.sent_at = now_utc() - timedelta(minutes=16)  # never confirmed, and the wait between tries passed
             db.commit()
     assert device_cmds(client) == "OK"
     rows = client.get("/api/devices/commands", headers=owner).json()
@@ -287,6 +376,22 @@ def test_iclock_debug_log_records_redacts_and_expires(client, owner, monkeypatch
     assert len(rows) == 1  # the 8-day-old one went
     assert "TMP=<500 chars>" in rows[0].body and "A" * 40 not in rows[0].body
     assert rows[0].reply == "OK: 1" and "table=OPERLOG" in rows[0].query
+    client.post(f"/iclock/cdata?SN={SN}&table=USERINFO", content="PIN=7\tName=RAVI\tPasswd=4321\tCard=99887766\n")
+    with SessionLocal() as db:
+        body = db.scalars(select(IclockLog).order_by(IclockLog.id.desc())).first().body
+    assert "4321" not in body and "99887766" not in body and "Passwd=<hidden>" in body
+
+
+def test_iclock_log_export_hides_names_and_ids(client, owner, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(settings, "iclock_debug", True)
+    client.post("/api/devices", headers=owner, json={"serial": SN})
+    client.post(f"/iclock/cdata?SN={SN}&table=USERINFO", content="PIN=7\tName=RAVI KUMAR\tPri=0\n")
+    client.post(f"/iclock/cdata?SN={SN}&table=ATTLOG", content=f"7\t{today_local()} 06:10:00\t0\t1\t0\n")
+    out = tmp_path / "log.jsonl"
+    manage.main(["iclock-log", "--out", str(out)])
+    text = out.read_text(encoding="utf-8")
+    assert "RAVI" not in text and "PERSON 1" in text
+    assert "PIN=9000" in text and f"9000\\t{today_local()}" in text  # the same fake ID in both places
 
 
 def test_migration_0010_up_down_up(tmp_path):

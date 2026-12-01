@@ -28,12 +28,16 @@ def _text(s: str) -> PlainTextResponse:
 
 async def _body(request: Request) -> str:
     """Machines send UTF-8, or GBK on older Chinese firmware. Read both; only mangle as a last resort."""
-    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+    length = request.headers.get("content-length") or "0"
+    if not length.isdigit() or int(length) > MAX_BODY:
         raise HTTPException(413, "Too large")
-    raw = await request.body()
-    if len(raw) > MAX_BODY:
-        raise HTTPException(413, "Too large")
-    return dev.decode_body(raw)
+    chunks, size = [], 0
+    async for chunk in request.stream():  # stop early, even when no length was sent
+        size += len(chunk)
+        if size > MAX_BODY:
+            raise HTTPException(413, "Too large")
+        chunks.append(chunk)
+    return dev.decode_body(b"".join(chunks))
 
 
 def _log(db: Session, d: Device, request: Request, body: str, reply: str) -> str:
@@ -153,11 +157,28 @@ def machine_commands(status: str = Query("failed", pattern="^failed$"), ids: str
         wanted = [int(x) for x in ids.split(",") if x.strip().isdigit()][:50]
         rows = db.scalars(select(DeviceCommand).where(DeviceCommand.id.in_(wanted)).order_by(DeviceCommand.id))
     else:
-        rows = db.scalars(select(DeviceCommand).where(
+        found = db.scalars(select(DeviceCommand).where(
             DeviceCommand.status == status,
             or_(DeviceCommand.return_code.is_(None), DeviceCommand.return_code.not_in(dev.APP_CANCELLED)))
-            .order_by(DeviceCommand.id.desc()).limit(50))
+            .order_by(DeviceCommand.id.desc()).limit(300))
+        rows, shown = [], set()
+        for c in found:  # newest first: one line per change, and only changes still worth sending
+            key = (c.device_id, c.member_id, dev.command_what(c.command))
+            if key in shown or not dev.still_wanted(db, c)[0] or _settled_later(db, c):
+                continue
+            shown.add(key)
+            rows.append(c)
+            if len(rows) == 50:
+                break
     return [_cmd_out(db, c) for c in rows]
+
+
+def _settled_later(db: Session, c: DeviceCommand) -> bool:
+    """The same change went through later (the hourly check tried again), so this old failure is history."""
+    return db.scalar(select(DeviceCommand.id).where(
+        DeviceCommand.device_id == c.device_id, DeviceCommand.member_id == c.member_id,
+        DeviceCommand.command == c.command, DeviceCommand.id > c.id,
+        DeviceCommand.status.in_(("pending", "sent", "done"))).limit(1)) is not None
 
 
 @router.post("/commands/{command_id}/retry")

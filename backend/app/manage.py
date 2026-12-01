@@ -148,12 +148,33 @@ def cmd_reset_owner_password() -> None:
     print("Password changed. Every device that was logged in as the owner has been logged out.")
 
 
-def cmd_iclock_log(out: str | None) -> None:
-    """Write the machine debug log (ICLOCK_DEBUG) as JSON lines, oldest first, for test fixtures."""
+class _Fake:
+    """Swaps real names and machine IDs for made-up ones, the same fake each time a value comes back."""
+    def __init__(self):
+        self.names: dict[str, str] = {}
+        self.pins: dict[str, str] = {}
+
+    def pin(self, v: str) -> str:
+        return self.pins.setdefault(v, str(9000 + len(self.pins)))
+
+    def __call__(self, text: str) -> str:
+        text = re.sub(r"\b(Name)=([^\t\r\n]*)",
+                      lambda m: f"{m.group(1)}=" + (self.names.setdefault(m.group(2), f"PERSON {len(self.names) + 1}")
+                                                   if m.group(2) else ""), text)
+        text = re.sub(r"\b(PIN|Pin)=([^\t\r\n&]*)", lambda m: f"{m.group(1)}={self.pin(m.group(2))}", text)
+        # punch lines start with the machine ID
+        return re.sub(r"(?m)^([A-Za-z0-9]{1,20})(\t\d{4}-\d\d-\d\d )", lambda m: self.pin(m.group(1)) + m.group(2), text)
+
+
+def cmd_iclock_log(out: str | None, keep_names: bool = False) -> None:
+    """Write the machine debug log (ICLOCK_DEBUG) as JSON lines, oldest first. Names and machine IDs are
+    replaced with made-up ones unless --keep-names, so the file can become a test case without real data."""
     with Session(engine) as db:
         rows = list(db.scalars(select(IclockLog).order_by(IclockLog.id)))
+    fake = (lambda t: t) if keep_names else _Fake()
     lines = [json.dumps({"at": r.at.isoformat(), "serial": r.serial, "method": r.method, "path": r.path,
-                         "query": r.query, "body": r.body, "reply": r.reply}, ensure_ascii=False) for r in rows]
+                         "query": fake(r.query), "body": fake(r.body), "reply": fake(r.reply)}, ensure_ascii=False)
+             for r in rows]
     text = "\n".join(lines) + ("\n" if lines else "")
     if out:
         with open(out, "w", encoding="utf-8") as f:
@@ -167,10 +188,11 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n")[0])
     p.add_argument("command", choices=["init", "migrate", "create-owner", "reset-owner-password", "iclock-log"])
     p.add_argument("--out", help="iclock-log: file to write")
+    p.add_argument("--keep-names", action="store_true", help="iclock-log: keep real names and machine IDs (never commit that file)")
     args = p.parse_args(argv)
     {"init": init, "migrate": lambda: migrate(), "create-owner": cmd_create_owner,
      "reset-owner-password": cmd_reset_owner_password,
-     "iclock-log": lambda: cmd_iclock_log(args.out)}[args.command]()
+     "iclock-log": lambda: cmd_iclock_log(args.out, args.keep_names)}[args.command]()
 
 
 if __name__ == "__main__":

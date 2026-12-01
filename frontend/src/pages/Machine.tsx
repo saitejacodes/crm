@@ -280,7 +280,7 @@ function Refused({ rows, onDone }: { rows: MachineCmd[] | null; onDone: () => vo
             <span className="block font-semibold">
               {c.what}{c.member && <> · <Link to={`/members/${c.member.id}`} className="text-ink">{c.member.name}</Link> ({c.member.code})</>}
             </span>
-            <span className="block text-sm text-[#a51f30]">{c.meaning}. Tried {c.attempts} {c.attempts === 1 ? "time" : "times"}.</span>
+            <span className="block text-sm text-[#a51f30]">{c.meaning}.{c.attempts > 0 && ` Tried ${c.attempts} ${c.attempts === 1 ? "time" : "times"}.`}</span>
             <span className="block text-[13px] text-muted">{c.machine}, {fmtDate(c.at)} {fmtTime(c.at)}</span>
           </span>
           <Button size="sm" variant="line" className="min-h-[44px]" busy={busy === c.id} onClick={() => retry(c)}>Retry</Button>
