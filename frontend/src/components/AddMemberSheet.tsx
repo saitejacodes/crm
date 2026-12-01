@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  api, fmtDate, inr, IS_DEMO, joinUrl, todayISO, type Approved, type JoinRequest, type Member,
+  api, ApiError, fmtDate, inr, IS_DEMO, joinUrl, todayISO, type Approved, type JoinRequest, type Member,
   type PublicJoin, type Quote,
 } from "../api";
 import { useAuth } from "../auth";
@@ -51,36 +51,41 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   );
 }
 
-type Stage = { s: "qr" } | { s: "approve"; jr: JoinRequest } | { s: "done"; r: Approved };
+type Stage = { s: "qr" } | { s: "approve"; jr: JoinRequest; stale?: boolean } | { s: "done"; r: Approved };
 
 /** "Add member": show a QR, wait for the visitor's form, check it, take the money, approve.
  *  Opened with `requestId` it goes straight to a form that is already waiting. */
 export default function AddMemberSheet({ requestId, onClose }: { requestId?: number; onClose: (changed: boolean) => void }) {
   const [stage, setStage] = useState<Stage>({ s: "qr" });
   const [changed, setChanged] = useState(false);
-  const open = useRef<number | null>(null); // a QR nobody has filled yet: cancelled when the sheet closes
+  const [loadErr, setLoadErr] = useState("");
 
-  useEffect(() => {
-    if (!requestId) return;
-    api<JoinRequest>(`/api/join-requests/${requestId}`).then((jr) => setStage({ s: "approve", jr })).catch(() => setStage({ s: "qr" }));
-  }, [requestId]);
+  const load = (id: number, stale = false) => {
+    setLoadErr("");
+    api<JoinRequest>(`/api/join-requests/${id}`).then((jr) => setStage({ s: "approve", jr, stale })).catch((e) => setLoadErr(e.message));
+  };
+  useEffect(() => { if (requestId) load(requestId); }, [requestId]);
 
-  function close() {
-    if (open.current) api(`/api/join-requests/${open.current}/cancel`, { method: "POST" }).catch(() => {});
-    onClose(changed);
-  }
+  // Closing never cancels a QR: someone may still be typing on their phone. An unopened QR runs out by itself.
+  const close = () => onClose(changed);
   const title = stage.s === "done" ? "Member added" : stage.s === "approve" ? "Check and approve" : "Add member";
   return (
     <Sheet title={title} onClose={close}>
-      {stage.s === "qr" && (requestId ? <Spinner /> : <QrStage open={open} onSubmitted={(jr) => { open.current = null; setStage({ s: "approve", jr }); }} />)}
-      {stage.s === "approve" && <ApproveStage jr={stage.jr} onRejected={() => { setChanged(true); onClose(true); }}
-        onApproved={(r) => { setChanged(true); setStage({ s: "done", r }); }} />}
+      {stage.s === "qr" && requestId && (loadErr ? (
+        <div className="space-y-3 rounded-xl border border-line bg-white p-4">
+          <ErrorText>{`Couldn't open this form: ${loadErr}`}</ErrorText>
+          <div className="flex gap-2"><Button onClick={() => load(requestId)}>Try again</Button><Button variant="ghost" onClick={close}>Close</Button></div>
+        </div>
+      ) : <Spinner />)}
+      {stage.s === "qr" && !requestId && <QrStage onSubmitted={(jr) => setStage({ s: "approve", jr })} />}
+      {stage.s === "approve" && <ApproveStage key={stage.jr.edits} jr={stage.jr} stale={stage.stale} onRejected={() => { setChanged(true); onClose(true); }}
+        onStale={() => load(stage.jr.id, true)} onApproved={(r) => { setChanged(true); setStage({ s: "done", r }); }} />}
       {stage.s === "done" && <DoneStage r={stage.r} onDone={() => onClose(true)} />}
     </Sheet>
   );
 }
 
-function QrStage({ open, onSubmitted }: { open: MutableRefObject<number | null>; onSubmitted: (jr: JoinRequest) => void }) {
+function QrStage({ onSubmitted }: { onSubmitted: (jr: JoinRequest) => void }) {
   const [tab, setTab] = useState<"scan" | "fill">("scan");
   const [req, setReq] = useState<{ id: number; token: string; until: number } | null>(null);
   const [now, setNow] = useState(Date.now());
@@ -92,14 +97,17 @@ function QrStage({ open, onSubmitted }: { open: MutableRefObject<number | null>;
   const fresh = () => {
     setErr(""); setShowLink(false);
     api<{ id: number; token: string; seconds_left: number }>("/api/join-requests", { method: "POST" })
-      .then((r) => { open.current = r.id; setReq({ id: r.id, token: r.token, until: Date.now() + r.seconds_left * 1000 }); })
+      .then((r) => setReq({ id: r.id, token: r.token, until: Date.now() + r.seconds_left * 1000 }))
       .catch((e) => setErr(e.message));
   };
-  useEffect(fresh, []);
+  const started = useRef(false); // React's dev double-run must not make two QRs
+  useEffect(() => { if (!started.current) { started.current = true; fresh(); } }, []);
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t); }, []);
-  // check every 3 seconds whether they have sent the form
+  const left = req ? Math.max(0, Math.round((req.until - now) / 1000)) : 0;
+  const live = !!req && left > 0;
+  // while the QR is live, check every 3 seconds whether they have sent the form
   useEffect(() => {
-    if (!req) return;
+    if (!req || !live) return;
     let stop = false;
     const tick = async () => {
       try {
@@ -109,15 +117,13 @@ function QrStage({ open, onSubmitted }: { open: MutableRefObject<number | null>;
     };
     const t = window.setInterval(tick, 3000);
     return () => { stop = true; window.clearInterval(t); };
-  }, [req]);
+  }, [req, live]);
 
-  const left = req ? Math.max(0, Math.round((req.until - now) / 1000)) : 0;
-  const live = !!req && left > 0;
   const url = req ? joinUrl(req.token) : "";
 
   return (<>
     <Segmented label="How" value={tab} onChange={setTab} options={[{ value: "scan", label: "Scan to fill" }, { value: "fill", label: "Fill it myself" }]} />
-    {tab === "scan" ? (
+    {tab === "scan" && (
       <div className="flex flex-col items-center gap-3 rounded-xl border border-line bg-white p-5 text-center">
         <p>Ask them to scan this with their phone camera. The form opens on their phone.</p>
         <div className="rounded-xl border border-line bg-white p-2">
@@ -138,24 +144,37 @@ function QrStage({ open, onSubmitted }: { open: MutableRefObject<number | null>;
         </div>
         {IS_DEMO && live && <SimulateVisitor token={req!.token} />}
       </div>
-    ) : live ? <FillMyself token={req!.token} onSent={async () => onSubmitted(await api<JoinRequest>(`/api/join-requests/${req!.id}`))} />
-      : <Spinner />}
+    )}
+    {/* kept mounted while hidden, so switching tabs or a QR running out never loses what the owner typed */}
+    <div hidden={tab !== "fill"}>
+      <FillMyself reqId={req?.id ?? null} onSent={onSubmitted} />
+    </div>
   </>);
 }
 
-/** No smartphone: the owner types the paper form into the same form. */
-function FillMyself({ token, onSent }: { token: string; onSent: () => void }) {
-  const [info, setInfo] = useState<PublicJoin | null>(null);
+type FormInfo = Pick<PublicJoin, "plans" | "terms">;
+
+/** No smartphone: the owner types the paper form into the same form. It works even after the QR runs out. */
+function FillMyself({ reqId, onSent }: { reqId: number | null; onSent: (jr: JoinRequest) => void }) {
+  const [info, setInfo] = useState<FormInfo | null>(null);
+  const [values, setValues] = useState<JoinValues | undefined>();
+  const [resets, setResets] = useState(0);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api<PublicJoin>(`/api/public/join/${encodeURIComponent(token)}`).then(setInfo).catch((e) => setErr(e.message)); }, [token]);
+  const load = () => api<FormInfo>("/api/join-requests/form").then(setInfo).catch((e) => setErr(e.message));
+  useEffect(() => { load(); }, []);
   if (!info) return <Spinner error={err || null} />;
   async function send(v: JoinValues) {
-    setBusy(true); setErr("");
-    try { await api(`/api/public/join/${encodeURIComponent(token)}`, { body: joinBody(v, info!.terms.version) }); onSent(); }
-    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    if (!reqId) return;
+    setValues(v); setBusy(true); setErr("");
+    try { onSent(await api<JoinRequest>(`/api/join-requests/${reqId}/fill`, { body: joinBody(v, info!.terms.version) })); }
+    catch (e) {
+      setErr((e as Error).message);
+      if (e instanceof ApiError && e.status === 409) { setValues({ ...v, agree: false }); setResets((n) => n + 1); load(); }
+    } finally { setBusy(false); }
   }
-  return <JoinForm t={TEXT.en} plans={info.plans} terms={info.terms.text} submitLabel="Next: check and approve" busy={busy} err={err} onSubmit={send} />;
+  return <JoinForm key={resets} t={TEXT.en} plans={info.plans} terms={info.terms.text} initial={values}
+    submitLabel="Next: check and approve" busy={busy || !reqId} err={err} onSubmit={send} />;
 }
 
 function SimulateVisitor({ token }: { token: string }) {
@@ -176,7 +195,8 @@ function SimulateVisitor({ token }: { token: string }) {
   return <Button variant="ghost" busy={busy} onClick={go}>Demo: pretend a visitor filled it</Button>;
 }
 
-function ApproveStage({ jr, onApproved, onRejected }: { jr: JoinRequest; onApproved: (r: Approved) => void; onRejected: () => void }) {
+function ApproveStage({ jr, stale, onApproved, onRejected, onStale }:
+  { jr: JoinRequest; stale?: boolean; onApproved: (r: Approved) => void; onRejected: () => void; onStale: () => void }) {
   const { user } = useAuth();
   const isOwner = user?.role === "owner";
   const today = todayISO();
@@ -219,11 +239,15 @@ function ApproveStage({ jr, onApproved, onRejected }: { jr: JoinRequest; onAppro
       onApproved(await api<Approved>(`/api/join-requests/${jr.id}/approve`, {
         body: {
           plan_id: q.plan_id, method, utr: method === "upi" && utr ? utr : null, start_date: renewing ? null : start,
-          renew_member_id: renew, fields: Object.keys(fields).length ? fields : null,
-          ...(custom ? { custom_amount: Number(amount), reason: reason || null } : {}),
+          renew_member_id: renew, fields: Object.keys(fields).length ? fields : null, edits: jr.edits,
+          ...(custom ? { custom_amount: Number(amount), reason: reason.trim() } : {}),
         },
       }));
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    } catch (e) {
+      // they edited the form on their phone while the owner was looking: show the new details
+      if (e instanceof ApiError && e.status === 409 && e.message.includes("changed their details")) onStale();
+      else setErr((e as Error).message);
+    } finally { setBusy(false); }
   }
   async function reject() {
     setBusy(true); setErr("");
@@ -237,6 +261,7 @@ function ApproveStage({ jr, onApproved, onRejected }: { jr: JoinRequest; onAppro
     ["Emergency", [jr.emergency_contact_name, jr.emergency_contact_phone].filter(Boolean).join(", ")], ["Signed as", jr.signed_name],
   ];
   return (<>
+    {stale && <p role="alert" className="rounded-lg bg-plate-yellow-soft px-4 py-3 font-semibold text-[#6b5100]">They just changed their details on their phone. Check them again.</p>}
     {match.map((m) => (
       <div key={m.member_id} className="space-y-2 rounded-lg bg-plate-yellow-soft px-4 py-3 text-[#6b5100]">
         <p><strong>This number belongs to {m.name} ({m.code})</strong>{m.end_date ? `, plan till ${fmtDate(m.end_date)}` : ", no plan"}. Renew {first(m.name)} instead?</p>
@@ -292,7 +317,7 @@ function ApproveStage({ jr, onApproved, onRejected }: { jr: JoinRequest; onAppro
       {isOwner && custom && (
         <div className="grid grid-cols-[1fr_2fr] gap-3">
           <Field label="Amount (₹)"><input className="input tabular" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/\D/g, "").slice(0, 6))} /></Field>
-          <Field label="Why"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={120} placeholder="e.g. student, family of member" /></Field>
+          <Field label="Why (needed)"><input className="input" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={120} placeholder="e.g. student, family of member" /></Field>
         </div>
       )}
       {q && <p className="tabular text-lg"><strong>Valid till {fmtDate(till)}</strong> · {inr(price)}</p>}
@@ -300,7 +325,7 @@ function ApproveStage({ jr, onApproved, onRejected }: { jr: JoinRequest; onAppro
 
     <ErrorText>{err}</ErrorText>
     {!rejecting ? (<>
-      <Button size="lg" busy={busy} disabled={!q || (custom && amount === "")} onClick={approve}>{renewing ? `Renew ${first(renewing.name)}` : "Approve & add member"}</Button>
+      <Button size="lg" busy={busy} disabled={!q || (custom && (amount === "" || reason.trim().length < 3))} onClick={approve}>{renewing ? `Renew ${first(renewing.name)}` : "Approve & add member"}</Button>
       <Button variant="ghost" className="w-full" onClick={() => setRejecting(true)}>Reject</Button>
     </>) : (
       <div className="space-y-3 rounded-xl border border-line bg-white p-4">
@@ -318,7 +343,9 @@ function DoneStage({ r, onDone }: { r: Approved; onDone: () => void }) {
   const [finger, setFinger] = useState(r.member.has_fingerprint);
   useEffect(() => {
     if (finger) return;
+    let n = 0; // stop after 5 minutes; the member page shows it later anyway
     const t = window.setInterval(() => {
+      if (++n > 60) return window.clearInterval(t);
       api<Member>(`/api/members/${r.member.id}`).then((m) => m.has_fingerprint && setFinger(true)).catch(() => {});
     }, 5000);
     return () => window.clearInterval(t);

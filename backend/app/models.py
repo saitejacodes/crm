@@ -311,6 +311,9 @@ class JoinRequest(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
     status: Mapped[str] = mapped_column(String(12), default="open", index=True)
+    opened_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)  # the visitor first opened the form
+    edit_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)  # only the first sender may edit
+    edits: Mapped[int] = mapped_column(Integer, default=0)  # bumped on every send; approve checks the owner saw the latest
     name: Mapped[str | None] = mapped_column(String(80), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(15), nullable=True, index=True)
     gender: Mapped[str | None] = mapped_column(String(10), nullable=True)

@@ -10,7 +10,8 @@ interface Adm { guardian_name: string | null; qualification: string | null; purp
   photo: string | null; signature: string | null; terms_accepted_at: string; signed_name?: string | null; health_note?: string | null }
 /** a QR join request: the visitor's form, waiting for the owner (demo keeps the token itself; the server keeps a hash) */
 interface JR { id: number; token: string; by: number; created_ms: number; expires_ms: number; status: "open" | "submitted" | "approved" | "rejected" | "cancelled";
-  f: Record<string, unknown>; signed_name: string | null; terms_version: number | null; submitted_at: string | null; member_id: number | null; reject_reason: string | null }
+  f: Record<string, unknown>; signed_name: string | null; terms_version: number | null; submitted_at: string | null; member_id: number | null; reject_reason: string | null;
+  opened_ms?: number | null; edit_key?: string | null; edits?: number }
 interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm;
   pin: string | null; source: "desk" | "qr_join" | "import" }
 interface P { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
@@ -770,7 +771,7 @@ function jrWarnings(j: JR) {
 function jrOut(j: JR) {
   const f = Object.fromEntries(JOIN_FIELDS.map((k) => [k, j.f[k] ?? null]));
   return { ...f, id: j.id, request_no: j.id, state: jrState(j), seconds_left: secsLeft(j), created_at: atStamp(j.created_ms), expires_at: atStamp(j.expires_ms),
-    submitted_at: j.submitted_at, member_id: j.member_id, reject_reason: j.reject_reason, signed_name: j.signed_name, terms_version_id: j.terms_version,
+    submitted_at: j.submitted_at, member_id: j.member_id, edits: j.edits ?? 0, opened: !!j.opened_ms, reject_reason: j.reject_reason, signed_name: j.signed_name, terms_version_id: j.terms_version,
     preferred_plan: j.f.preferred_plan_id ? planOf(Number(j.f.preferred_plan_id)).name : null, warnings: j.status === "submitted" ? jrWarnings(j) : {} };
 }
 function cleanJoin(b: Body) {
@@ -787,28 +788,40 @@ function cleanJoin(b: Body) {
     preferred_timings: b.preferred_timings || null, emergency_contact_name: txt("emergency_contact_name", 80), emergency_contact_phone: ep,
     preferred_plan_id: b.preferred_plan_id ?? null, utr, health_note: txt("health_note", 300) };
 }
+const formInfo = () => ({ gym_name: db.gym.gym_name, logo: "/logo.png", timings: db.gym.timings, terms: db.terms,
+  plans: db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
+    const q = quote(db, p, null, null);
+    return { id: p.id, name: p.name, duration_days: p.duration_days, price: p.price, offer_price: q.price !== p.price ? q.price : null, offer_name: q.offer_name };
+  }) });
+const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => x.toString(16).padStart(2, "0")).join("");
+function saveForm(j: JR, b: Body) {
+  if (!b.agree) fail(422, "agree: please accept the terms and conditions");
+  const signed = String(b.signed_name ?? "").trim(); if (signed.length < 2) fail(422, "signed name: enter the full name");
+  if (Number(b.terms_version) !== db.terms.version) fail(409, "The rules were just updated. Please read them again.");
+  j.f = cleanJoin(b); j.signed_name = signed; j.terms_version = db.terms.version; j.edits = (j.edits ?? 0) + 1;
+}
 function publicJoin(method: string, token: string, b: Body) {
   const j = db.jr.find((x) => x.token === token);
   if (!j || !["open", "submitted"].includes(jrState(j))) fail(410, GONE);
   if (method === "GET") {
-    return { gym_name: db.gym.gym_name, logo: "/logo.png", timings: db.gym.timings, terms: db.terms, state: jrState(j!), expires_at: atStamp(j!.expires_ms), seconds_left: secsLeft(j!),
-      plans: db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
-        const q = quote(db, p, null, null);
-        return { id: p.id, name: p.name, duration_days: p.duration_days, price: p.price, offer_price: q.price !== p.price ? q.price : null, offer_name: q.offer_name };
-      }) };
+    if (j!.status === "open" && !j!.opened_ms) { // their 20 minutes start when they open it (at most 40 after the QR was made)
+      j!.opened_ms = Date.now();
+      j!.expires_ms = Math.max(j!.expires_ms, Math.min(Date.now() + 20 * 60000, j!.created_ms + 40 * 60000));
+    }
+    return { ...formInfo(), state: jrState(j!), expires_at: atStamp(j!.expires_ms), seconds_left: secsLeft(j!) };
   }
-  if (!b.agree) fail(422, "agree: please accept the terms and conditions");
-  const signed = String(b.signed_name ?? "").trim(); if (signed.length < 2) fail(422, "signed name: enter the full name");
-  if (Number(b.terms_version) !== db.terms.version) fail(409, "The rules were just updated. Please read them again.");
-  j!.f = cleanJoin(b); j!.signed_name = signed; j!.terms_version = db.terms.version;
-  if (j!.status === "open") { j!.status = "submitted"; j!.submitted_at = nowStamp(); }
-  return { request_no: j!.id, first_name: String(j!.f.name).split(" ")[0] };
+  // only the phone that sent it may edit it
+  if (j!.status === "submitted" && (!b.edit_key || b.edit_key !== j!.edit_key)) fail(410, GONE);
+  saveForm(j!, b);
+  if (j!.status === "open") { j!.status = "submitted"; j!.submitted_at = nowStamp(); j!.edit_key = newKey(); }
+  return { request_no: j!.id, first_name: String(j!.f.name).split(" ")[0], edit_key: j!.edit_key };
 }
 function joinRequests(method: string, u: U, id: string | undefined, act: string | undefined, q: URLSearchParams, b: Body): unknown {
+  if (id === "form") return formInfo();
   if (!id && method === "POST") {
-    for (const j of db.jr) if (j.by === u.id && j.status === "open") j.status = "cancelled";
+    for (const j of db.jr) if (j.by === u.id && j.status === "open" && !j.opened_ms) j.status = "cancelled";
     db.jr = db.jr.filter((j) => j.submitted_at || !["open", "cancelled"].includes(j.status) || Date.now() - j.created_ms < 7 * 86400000);
-    const token = Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => x.toString(16).padStart(2, "0")).join("");
+    const token = newKey();
     const j: JR = { id: nid(), token, by: u.id, created_ms: Date.now(), expires_ms: Date.now() + 20 * 60000, status: "open", f: {}, signed_name: null,
       terms_version: null, submitted_at: null, member_id: null, reject_reason: null };
     db.jr.push(j);
@@ -821,12 +834,20 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
   const j = db.jr.find((x) => x.id === Number(id)) ?? fail(404, "Request not found");
   if (!act) return jrOut(j);
   const notYet = () => fail(409, j.status === "open" ? "They haven't sent the form yet." : "Already decided.");
+  if (act === "fill") { // the owner types the paper form in; works even after the QR ran out
+    if (!["open", "submitted"].includes(j.status)) fail(409, "Already decided.");
+    saveForm(j, b);
+    if (j.status === "open") { j.status = "submitted"; j.submitted_at = nowStamp(); }
+    return jrOut(j);
+  }
   if (act === "cancel") { if (j.status !== "open") fail(409, "They already sent the form. Approve or reject it instead."); j.status = "cancelled"; return { ok: true }; }
   if (j.status !== "submitted") notYet();
   if (act === "reject") {
     const why = String(b.reason ?? "").trim(); if (why.length < 2) fail(422, "reason: write a few words");
     j.status = "rejected"; j.reject_reason = why; return jrOut(j);
   }
+  if (b.edits !== undefined && b.edits !== null && Number(b.edits) !== (j.edits ?? 0)) fail(409, "They changed their details just now. Check them again before approving.");
+  if (b.custom_amount !== undefined && b.custom_amount !== null && !String(b.reason ?? "").trim()) fail(422, "write why you are giving a custom price");
   // approve: all or nothing (work on a copy, keep it only if every step passed)
   const before = JSON.stringify(db);
   try {
@@ -835,6 +856,7 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
     const t = today(), start = (b.start_date as string) || t;
     if (start > t || start < addDays(t, -31)) fail(400, "Pick a date in the last month.");
     const renewId = b.renew_member_id ? Number(b.renew_member_id) : null;
+    if (!renewId && addDays(start, planOf(Number(b.plan_id)).duration_days - 1) < t) fail(400, "From that date this plan would already be over. Pick a later start date.");
     let m: M;
     if (renewId) { m = memberById(renewId); if (!userOf(m).is_active) fail(400, `${userOf(m).name} is marked as left. Bring them back first.`); }
     else {
@@ -847,11 +869,13 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
         pin: nextPin(), source: "qr_join" };
       db.members.push(m);
     }
-    m.adm = { ...(m.adm ?? { photo: null, signature: null }), guardian_name: (j.f.guardian_name as string) ?? m.adm?.guardian_name ?? null,
+    // a renewal keeps the member's admission card as it is; only a new member gets the form's details
+    if (!renewId) m.adm = { ...(m.adm ?? { photo: null, signature: null }), guardian_name: (j.f.guardian_name as string) ?? null,
       qualification: (j.f.qualification as string) ?? null, purpose: (j.f.purpose as string) ?? null, preferred_timings: (j.f.preferred_timings as string) ?? null,
       height_cm: (j.f.height_cm as number) ?? null, weight_kg: (j.f.weight_kg as number) ?? null, terms_accepted_at: j.submitted_at ?? nowStamp(),
-      signed_name: j.signed_name, health_note: renewId ? m.adm?.health_note ?? null : (j.f.health_note as string) ?? null };
-    const utr = (b.utr as string) || (b.method === "upi" ? (j.f.utr as string) : null);
+      signed_name: j.signed_name, health_note: (j.f.health_note as string) ?? null };
+    // the owner's field wins, even when they cleared it; otherwise the ID the visitor typed
+    const utr = "utr" in b ? (b.utr as string | null) : (b.method === "upi" ? (j.f.utr as string) : null);
     const pay = deskPayment(m, { plan_id: Number(b.plan_id), method: String(b.method), utr,
       ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start);
     j.status = "approved"; j.member_id = m.id;

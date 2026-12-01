@@ -126,7 +126,7 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
     <div role="group" aria-label={label} className="flex max-w-full gap-1.5 overflow-x-auto [scrollbar-width:none] sm:flex-wrap">
       {options.map((o) => (
         <button type="button" key={o.value} onClick={() => onChange(o.value)} aria-pressed={o.value === value}
-          className={`min-h-[34px] flex-none whitespace-nowrap rounded-md border px-3 transition-colors pointer-coarse:min-h-[42px] text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
+          className={`min-h-[34px] flex-none whitespace-nowrap rounded-md border px-3 transition-colors pointer-coarse:min-h-[44px] text-sm font-semibold ${o.value === value ? "border-rubber bg-rubber text-white" : "border-[#cfd3ce] bg-white text-ink hover:border-ink"}`}>
           {o.label}
         </button>
       ))}

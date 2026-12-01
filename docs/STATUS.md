@@ -1,6 +1,6 @@
 # Status and what I need from Teja
 
-- **Updated:** 30 Nov 2026
+- **Updated:** 1 Dec 2026
 - **Branch:** `claude/repo-review-63ec0c` (pushed to GitHub)
 - **Plan:** `docs/PRODUCTION_PLAN.md`
 - **Audit:** `docs/AUDIT.md`
@@ -10,7 +10,7 @@
 | 0. Audit | Done | `0c9e6d0`, `72bd023` |
 | 1. Foundations | Done | `1f655af` |
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
-| 3. QR add member with approval | Done (checker review next) | `24916f1` + screens |
+| 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, fixes commit |
 | 4. Renewals, receipts, money | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -82,6 +82,19 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 - The Telugu and Hindi wording is my first draft. Someone must check it before launch.
 - Rate limits are still kept in the server's memory. That works on one server; Prompt 7 moves them to the database.
 - `PUBLIC_BASE_URL` isn't set up yet. The QR uses the address the owner's browser is on, so the owner must open the real site, not a preview link.
+
+### Checker fixes (after the review)
+- **A second person on the same QR can't replace the first.** The first send gives that phone a private key; only that phone can edit. Anyone else gets "ask at the reception for a new QR".
+- **Approving refuses stale details.** If the visitor edits while you're looking, Approve says "They changed their details just now" and the screen reloads with a yellow note.
+- **Closing the sheet no longer cancels a QR.** Someone may still be typing on their phone. "New QR" only cancels a QR nobody has opened.
+- **The visitor's 20 minutes start when they open the link** (at most 40 minutes after the QR was made), and the page shows "Please send within 18:42".
+- **"Fill it myself" never loses typing.** It stays filled when you switch tabs or the QR runs out, and it saves through the owner's login (not the visitor's rate limit).
+- **You can clear the transaction ID** the visitor typed; your field wins.
+- **A backdated start can't make a plan that is already over.** For example, a 1-day pass dated 2 days back is refused.
+- **A custom price needs a reason** (the server refuses without one; the button stays grey until you write it).
+- **Small fixes:** the QR stops checking once it runs out; the fingerprint check stops after 5 minutes; opening a waiting form that fails shows "Try again / Close"; no double QR in development; tab buttons are 44px tall on phones; after a rules change the visitor must tick "I accept" again; a demo renewal keeps the member's admission card.
+- **Migration 0005** adds 3 columns to `join_requests` (opened time, edit key hash, save count). Tested up → down → up on a copy of the audit database (8 members, unchanged). Undoing it is safe: a visitor just can't edit a sent form from their phone any more.
+- **Tests:** 127 pass on SQLite; on Postgres 126 pass and 1 is skipped (a SQLite-only check). 9 new tests cover all of the above.
 
 ---
 
@@ -340,3 +353,7 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 24. **Extras:** do you want these now?
     - a logo upload in Settings (today it uses the SV logo file)
     - a fixed public web address for the QR (planned for Prompt 9)
+25. **Friends joining together:** each person needs their own QR (tap "New QR" for the next friend). OK, or should one QR work for several people?
+26. **Backdated start:** up to 31 days back, but never if the plan would already be over by today. OK?
+27. **Rejected forms** hold a phone number and maybe a health note. How long should they be kept? (Default: kept, like the audit log. I suggest deleting them after 90 days.)
+28. **Visitor time:** 20 minutes from when they open the link (at most 40 minutes after the QR was made). Enough?

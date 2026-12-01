@@ -474,6 +474,7 @@ class JoinSubmitIn(JoinFields):
     agree: bool
     signed_name: str = Field(min_length=2, max_length=80)
     terms_version: int
+    edit_key: str | None = Field(default=None, max_length=64)  # given back after the first send
 
     _s = field_validator("signed_name")(_name)
 
@@ -503,9 +504,16 @@ class JoinApproveIn(BaseModel):
     fields: JoinFieldsPatch | None = None
     custom_amount: int | None = Field(default=None, ge=0)
     reason: str | None = Field(default=None, max_length=120)
+    edits: int | None = None  # the version of the details the owner looked at
 
     _u = field_validator("utr", mode="before")(_utr)
     _r = field_validator("reason")(_text)
+
+    @model_validator(mode="after")
+    def _custom_needs_reason(self):
+        if self.custom_amount is not None and not self.reason:
+            raise ValueError("write why you are giving a custom price")
+        return self
 
 
 class JoinRejectIn(BaseModel):

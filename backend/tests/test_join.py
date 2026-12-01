@@ -116,12 +116,85 @@ def test_empty_utr_is_fine_and_tags_message(client, owner):
 
 
 def test_edit_details_until_decided(client, owner):
-    q = submitted(client, owner)
-    r = client.post(f"/api/public/join/{q['token']}", json=form(name="Sai Teja K", signed_name="Sai Teja K"))
+    q = new_qr(client, owner)
+    key = client.post(f"/api/public/join/{q['token']}", json=form()).json()["edit_key"]
+    assert key
+    r = client.post(f"/api/public/join/{q['token']}", json=form(name="Sai Teja K", signed_name="Sai Teja K",
+                                                                 edit_key=key))
     assert r.status_code == 200 and r.json()["first_name"] == "Sai"
-    assert client.get(f"/api/join-requests/{q['id']}", headers=owner).json()["name"] == "Sai Teja K"
+    got = client.get(f"/api/join-requests/{q['id']}", headers=owner).json()
+    assert got["name"] == "Sai Teja K" and got["edits"] == 2
     client.post(f"/api/join-requests/{q['id']}/reject", headers=owner, json={"reason": "not joining"})
-    assert client.post(f"/api/public/join/{q['token']}", json=form()).status_code == 410
+    assert client.post(f"/api/public/join/{q['token']}", json=form(edit_key=key)).status_code == 410
+
+
+def test_second_person_on_same_qr_cannot_replace_first(client, owner):
+    q = submitted(client, owner)
+    r = client.post(f"/api/public/join/{q['token']}", json=form(name="Someone Else", signed_name="Someone Else"))
+    assert r.status_code == 410
+    r = client.post(f"/api/public/join/{q['token']}", json=form(name="Someone Else", signed_name="Someone Else",
+                                                                 edit_key="wrong"))
+    assert r.status_code == 410
+    assert client.get(f"/api/join-requests/{q['id']}", headers=owner).json()["name"] == "Sai Teja"
+
+
+def test_approve_refuses_stale_details(client, owner):
+    q = new_qr(client, owner)
+    key = client.post(f"/api/public/join/{q['token']}", json=form()).json()["edit_key"]
+    seen = client.get(f"/api/join-requests/{q['id']}", headers=owner).json()["edits"]
+    client.post(f"/api/public/join/{q['token']}", json=form(name="Sai T", signed_name="Sai T", edit_key=key))
+    r = approve(client, owner, q["id"], edits=seen)
+    assert r.status_code == 409 and "changed their details" in r.json()["detail"]
+    assert approve(client, owner, q["id"], edits=seen + 1).status_code == 200
+
+
+def test_owner_can_clear_visitor_utr(client, owner):
+    q = submitted(client, owner, utr="UTR555666")
+    r = approve(client, owner, q["id"], method="upi", utr=None)
+    assert r.status_code == 200, r.text
+    with SessionLocal() as db:
+        assert db.scalar(select(Payment.utr)) is None
+
+
+def test_backdated_start_that_is_already_over_refused(client, owner):
+    trial = client.post("/api/plans", headers=owner, json={"name": "Day pass", "duration_days": 1, "price": 100})
+    assert trial.status_code in (200, 201), trial.text
+    q = submitted(client, owner)
+    r = approve(client, owner, q["id"], plan_id=trial.json()["id"], start_date=(T - timedelta(days=2)).isoformat())
+    assert r.status_code == 400 and "already be over" in r.json()["detail"]
+
+
+def test_custom_price_needs_a_reason(client, owner):
+    q = submitted(client, owner)
+    assert approve(client, owner, q["id"], custom_amount=500).status_code == 422
+
+
+def test_owner_fills_form_even_after_expiry(client, owner, monkeypatch):
+    q = new_qr(client, owner)
+    info = client.get("/api/join-requests/form", headers=owner).json()
+    assert info["terms"]["version"] == 1 and info["plans"]
+    later = services.now_utc() + timedelta(minutes=50)
+    monkeypatch.setattr(services, "now_utc", lambda: later)
+    monkeypatch.setattr("app.routers.join.now_utc", lambda: later)
+    r = client.post(f"/api/join-requests/{q['id']}/fill", headers=owner, json=form())
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "submitted" and r.json()["name"] == "Sai Teja"
+    assert client.post("/api/join-requests/999/fill", headers=owner, json=form()).status_code == 404
+
+
+def test_new_qr_keeps_an_opened_link(client, owner):
+    a = new_qr(client, owner)
+    assert client.get(f"/api/public/join/{a['token']}").status_code == 200  # visitor is typing
+    new_qr(client, owner)
+    assert client.get(f"/api/join-requests/{a['id']}", headers=owner).json()["state"] == "open"
+
+
+def test_timer_starts_when_opened(client, owner, monkeypatch):
+    q = new_qr(client, owner)
+    later = services.now_utc() + timedelta(minutes=15)
+    monkeypatch.setattr(services, "now_utc", lambda: later)
+    monkeypatch.setattr("app.routers.join.now_utc", lambda: later)
+    assert client.get(f"/api/public/join/{q['token']}").json()["seconds_left"] > 19 * 60
 
 
 def test_rate_limits(client, owner):

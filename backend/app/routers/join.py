@@ -16,7 +16,7 @@ from ..routers.members import record_desk_payment
 from ..schemas import DeskPaymentIn, JoinApproveIn, JoinRejectIn, JoinSubmitIn
 from ..serializers import member_out
 from ..services import (
-    JOIN_TTL, add_member, audit, current_terms, get_gym, hash_token, join_state, member_status, new_join_token,
+    JOIN_TTL, add_member, new_join_token as new_key, audit, current_terms, get_gym, hash_token, join_state, member_status, new_join_token,
     now_utc, require_found, to_local, today_local,
 )
 
@@ -56,7 +56,8 @@ def warnings(db: Session, jr: JoinRequest) -> dict:
 
 def jr_out(db: Session, jr: JoinRequest) -> dict:
     out = {k: getattr(jr, k) for k in FIELDS}
-    out.update(id=jr.id, request_no=jr.id, state=join_state(jr), seconds_left=_seconds_left(jr),
+    out.update(id=jr.id, request_no=jr.id, state=join_state(jr), seconds_left=_seconds_left(jr), edits=jr.edits,
+               opened=jr.opened_at is not None,
                created_at=jr.created_at, expires_at=jr.expires_at, submitted_at=jr.submitted_at,
                decided_at=jr.decided_at, member_id=jr.member_id, reject_reason=jr.reject_reason,
                signed_name=jr.signed_name, terms_version_id=jr.terms_version_id,
@@ -74,8 +75,9 @@ def _get(db: Session, jr_id: int) -> JoinRequest:
 @router.post("/api/join-requests", status_code=201)
 def create(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     now = now_utc()
-    # a new QR replaces this person's unfilled one
-    for old in db.scalars(select(JoinRequest).where(JoinRequest.created_by == user.id, JoinRequest.status == "open")):
+    # a new QR replaces this person's QR that nobody has opened yet; a visitor already typing keeps their link
+    for old in db.scalars(select(JoinRequest).where(JoinRequest.created_by == user.id, JoinRequest.status == "open",
+                                                    JoinRequest.opened_at.is_(None))):
         old.status = "cancelled"
     # links nobody filled in are kept a week, then deleted (they hold no personal details)
     db.execute(delete(JoinRequest).where(JoinRequest.submitted_at.is_(None),
@@ -99,6 +101,52 @@ def list_requests(status: str | None = None, _: User = Depends(require(*STAFF)),
     return [jr_out(db, jr) for jr in db.scalars(stmt.limit(100))]
 
 
+def _form_info(db: Session) -> dict:
+    """Plans (with today's offers) and the current rules: what the form shows."""
+    gym = get_gym(db)
+    t = today_local()
+    plans = []
+    for p in db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.duration_days)):
+        q = quote(db, p, None, t)
+        plans.append({"id": p.id, "name": p.name, "duration_days": p.duration_days, "price": p.price,
+                      "offer_price": q.price if q.price != p.price else None, "offer_name": q.offer_name})
+    terms = current_terms(db)
+    return {"gym_name": gym.gym_name, "logo": "/logo.png", "timings": gym.timings, "plans": plans,
+            "terms": {"version": terms.id, "text": terms.text}}
+
+
+@router.get("/api/join-requests/form")
+def owner_form(_: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    return _form_info(db)
+
+
+def _save_form(db: Session, jr: JoinRequest, body: JoinSubmitIn) -> None:
+    terms = current_terms(db)
+    if body.terms_version != terms.id:
+        raise HTTPException(409, "The rules were just updated. Please read them again.")
+    if body.preferred_plan_id is not None and not db.scalar(
+            select(Plan.id).where(Plan.id == body.preferred_plan_id, Plan.is_active.is_(True))):
+        raise HTTPException(400, "Pick one of the plans shown.")
+    for k in FIELDS:
+        setattr(jr, k, getattr(body, k))
+    jr.signed_name, jr.terms_version_id, jr.terms_accepted_at = body.signed_name, terms.id, now_utc()
+    jr.edits = (jr.edits or 0) + 1
+
+
+@router.post("/api/join-requests/{jr_id}/fill")
+def owner_fill(jr_id: int, body: JoinSubmitIn, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+    """No smartphone: the owner types the paper form in. Works even after the QR's 20 minutes."""
+    jr = db.scalar(select(JoinRequest).where(JoinRequest.id == jr_id).with_for_update())
+    require_found(jr, "Request")
+    if jr.status not in ("open", "submitted"):
+        raise HTTPException(409, "Already decided.")
+    _save_form(db, jr, body)
+    if jr.status == "open":
+        jr.status, jr.submitted_at = "submitted", now_utc()
+    db.commit()
+    return jr_out(db, jr)
+
+
 @router.get("/api/join-requests/{jr_id}")
 def get_request(jr_id: int, _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     return jr_out(db, _get(db, jr_id))
@@ -112,6 +160,8 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
     require_found(jr, "Request")
     if jr.status != "submitted":
         raise HTTPException(409, "Already decided." if jr.status != "open" else "They haven't sent the form yet.")
+    if body.edits is not None and body.edits != jr.edits:
+        raise HTTPException(409, "They changed their details just now. Check them again before approving.")
     submitted = {k: getattr(jr, k) for k in FIELDS}
     if body.fields:
         for k, v in body.fields.model_dump(exclude_unset=True).items():
@@ -124,6 +174,8 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
         raise HTTPException(400, "Pick a date in the last month.")
     plan = require_found(db.get(Plan, body.plan_id), "Plan")
     renewed = body.renew_member_id is not None
+    if not renewed and start + timedelta(days=plan.duration_days - 1) < t:
+        raise HTTPException(400, "From that date this plan would already be over. Pick a later start date.")
     if renewed:
         m = require_found(db.get(Member, body.renew_member_id), "Member")
         if not m.user.is_active:
@@ -143,7 +195,8 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
     # they agreed to these rules on their phone, either way
     m.signed_name, m.terms_version_id, m.terms_accepted_at = jr.signed_name, jr.terms_version_id, jr.terms_accepted_at
     db.flush()
-    utr = body.utr or (jr.utr if body.method == "upi" else None)
+    # the owner's field wins, even when they cleared it; otherwise the ID the visitor typed
+    utr = body.utr if "utr" in body.model_fields_set else (jr.utr if body.method == "upi" else None)
     pay = record_desk_payment(
         db, m, DeskPaymentIn(plan_id=plan.id, method=body.method, utr=utr, amount=body.custom_amount,
                              discount_reason=body.reason), user, start=None if renewed else start)
@@ -162,7 +215,7 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
 
 @router.post("/api/join-requests/{jr_id}/reject")
 def reject(jr_id: int, body: JoinRejectIn, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    jr = _get(db, jr_id)
+    jr = require_found(db.scalar(select(JoinRequest).where(JoinRequest.id == jr_id).with_for_update()), "Request")
     if jr.status != "submitted":
         raise HTTPException(409, "Already decided." if jr.status != "open" else "They haven't sent the form yet.")
     jr.status, jr.decided_by, jr.decided_at, jr.reject_reason = "rejected", user.id, now_utc(), body.reason
@@ -173,7 +226,7 @@ def reject(jr_id: int, body: JoinRejectIn, user: User = Depends(require(*STAFF))
 
 @router.post("/api/join-requests/{jr_id}/cancel")
 def cancel(jr_id: int, user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
-    jr = _get(db, jr_id)
+    jr = require_found(db.scalar(select(JoinRequest).where(JoinRequest.id == jr_id).with_for_update()), "Request")
     if jr.status != "open":
         raise HTTPException(409, "They already sent the form. Approve or reject it instead.")
     jr.status = "cancelled"
@@ -184,8 +237,9 @@ def cancel(jr_id: int, user: User = Depends(require(*STAFF)), db: Session = Depe
 
 # ---------------- public: the visitor's phone ----------------
 
-def _by_token(db: Session, token: str) -> JoinRequest:
-    jr = db.scalar(select(JoinRequest).where(JoinRequest.token_hash == hash_token(token))) if len(token) < 100 else None
+def _by_token(db: Session, token: str, lock: bool = False) -> JoinRequest:
+    stmt = select(JoinRequest).where(JoinRequest.token_hash == hash_token(token))
+    jr = db.scalar(stmt.with_for_update() if lock else stmt) if len(token) < 100 else None
     if jr is None or join_state(jr) not in ("open", "submitted"):
         raise HTTPException(410, GONE)
     return jr
@@ -197,17 +251,13 @@ def public_form(token: str, request: Request, db: Session = Depends(get_db)):
     join_reads.check(ip)
     join_reads.hit(ip)
     jr = _by_token(db, token)
-    gym = get_gym(db)
-    t = today_local()
-    plans = []
-    for p in db.scalars(select(Plan).where(Plan.is_active.is_(True)).order_by(Plan.duration_days)):
-        q = quote(db, p, None, t)
-        plans.append({"id": p.id, "name": p.name, "duration_days": p.duration_days, "price": p.price,
-                      "offer_price": q.price if q.price != p.price else None, "offer_name": q.offer_name})
-    terms = current_terms(db)
-    return {"gym_name": gym.gym_name, "logo": "/logo.png", "timings": gym.timings, "plans": plans,
-            "terms": {"version": terms.id, "text": terms.text}, "state": join_state(jr),
-            "expires_at": jr.expires_at, "seconds_left": _seconds_left(jr)}
+    if jr.status == "open" and jr.opened_at is None:
+        # their 20 minutes start when they open it (at most 40 minutes after the QR was made)
+        now = now_utc()
+        jr.opened_at = now
+        jr.expires_at = max(jr.expires_at, min(now + JOIN_TTL, jr.created_at + 2 * JOIN_TTL))
+        db.commit()
+    return {**_form_info(db), "state": join_state(jr), "expires_at": jr.expires_at, "seconds_left": _seconds_left(jr)}
 
 
 @router.post("/api/public/join/{token}")
@@ -215,19 +265,16 @@ def public_submit(token: str, body: JoinSubmitIn, request: Request, db: Session 
     ip = client_ip(request)
     join_submits.check(ip)
     join_submits.hit(ip)
-    jr = _by_token(db, token)
-    terms = current_terms(db)
-    if body.terms_version != terms.id:
-        raise HTTPException(409, "The rules were just updated. Please read them again.")
-    if body.preferred_plan_id is not None and not db.scalar(
-            select(Plan.id).where(Plan.id == body.preferred_plan_id, Plan.is_active.is_(True))):
-        raise HTTPException(400, "Pick one of the plans shown.")
-    for k in FIELDS:
-        setattr(jr, k, getattr(body, k))
-    now = now_utc()
-    jr.signed_name, jr.terms_version_id, jr.terms_accepted_at = body.signed_name, terms.id, now
+    jr = _by_token(db, token, lock=True)
+    key = None
+    if jr.status == "submitted":
+        # only the person who sent it may edit it; a second person on the same QR is told to get their own
+        if not body.edit_key or jr.edit_key_hash != hash_token(body.edit_key):
+            raise HTTPException(410, GONE)
+    _save_form(db, jr, body)
     jr.client_ip, jr.user_agent = ip[:45], (request.headers.get("user-agent") or "")[:200]
     if jr.status == "open":
-        jr.status, jr.submitted_at = "submitted", now
+        key, jr.edit_key_hash = new_key()
+        jr.status, jr.submitted_at = "submitted", now_utc()
     db.commit()
-    return {"request_no": jr.id, "first_name": jr.name.split()[0]}
+    return {"request_no": jr.id, "first_name": jr.name.split()[0], "edit_key": key or body.edit_key}

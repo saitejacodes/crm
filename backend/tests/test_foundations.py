@@ -95,7 +95,7 @@ def test_old_create_all_database_is_adopted_and_times_converted(tmp_path):
                           "VALUES (12, 7, 1000, 'cash', 'verified', 'R2611-00012', '2026-11-30 04:30:00', '2026-11-30 10:00:00')"))
     manage.migrate(bind=eng)
     with eng.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0005"
         assert conn.execute(text("SELECT device_pin, source FROM members WHERE id = 7")).one() == ("7", "desk")
         row = conn.execute(text("SELECT created_at, verified_at FROM payments WHERE id = 12")).one()
         assert str(row.created_at).startswith("2026-11-30 04:30:00")  # was already UTC

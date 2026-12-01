@@ -66,7 +66,7 @@ export interface JoinRequest {
   address: string | null; height_cm: number | null; weight_kg: number | null; qualification: string | null; purpose: string | null;
   preferred_timings: "Morning" | "Evening" | null; emergency_contact_name: string | null; emergency_contact_phone: string | null;
   preferred_plan_id: number | null; preferred_plan: string | null; utr: string | null; health_note: string | null;
-  signed_name: string | null; terms_version_id: number | null;
+  signed_name: string | null; terms_version_id: number | null; edits: number; opened: boolean;
   warnings: { phone_match?: PhoneMatch[]; utr_used?: string; name_vs_signature?: string };
 }
 export interface Approved {
