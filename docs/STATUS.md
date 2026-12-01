@@ -848,7 +848,9 @@ works that way, so nothing changed in the code. In particular:
 - the security headers stay fully on (97).
 
 Not built, because nobody said yes: Sentry error reports (90), a weekly members list (91), eslint (94), slower machine
-check-ins (93), the screenshots in the owner guide (95).
+check-ins (93).
+
+Accepted and still to do: screenshots for the owner guide from the demo (95).
 
 **Still open, they need real answers:** 1 (register), 2 (machine model), 3 (prices), 4 (address and phones),
 5 (Terms & Conditions), 9 (who else is on the machine), 81 (test member), 87 (Neon or Supabase), 88 (how the machine
