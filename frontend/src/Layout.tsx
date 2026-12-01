@@ -78,7 +78,7 @@ export default function Layout() {
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
-      <div className="fixed inset-x-0 top-0 z-50"><OfflineBanner /></div>
+      <div className="sticky top-0 z-50 md:fixed md:inset-x-0"><OfflineBanner /></div>
       {/* desktop sidebar */}
       <nav aria-label="Main" className="hidden bg-rubber text-[#e6e8e5] md:sticky md:top-0 md:flex md:h-screen md:w-[236px] md:flex-none md:flex-col md:px-3.5 md:py-6">
         <div className="mb-7 flex items-center gap-3 px-1.5">

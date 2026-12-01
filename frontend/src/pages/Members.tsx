@@ -40,9 +40,9 @@ export default function Members() {
 
   const counts = useMemo(() => {
     const c = Object.fromEntries(FILTERS.map((k) => [k, 0])) as Record<F, number>;
-    for (const m of data ?? []) for (const k of FILTERS) if (inFilter(m, k, null)) c[k]++;
+    for (const m of data ?? []) for (const k of FILTERS) if (inFilter(m, k, k === "expired" ? within : null)) c[k]++;
     return c;
-  }, [data]);
+  }, [data, within]);
 
   const rows = useMemo(() => {
     const ql = q.trim().toLowerCase();
@@ -54,7 +54,7 @@ export default function Members() {
 
   const opts: { value: F; label: string }[] = [
     { value: "all", label: `All ${counts.all}` }, { value: "active", label: `Active ${counts.active}` },
-    { value: "expiring", label: `Ending soon ${counts.expiring}` }, { value: "expired", label: `Expired ${counts.expired}` },
+    { value: "expiring", label: `Ending soon ${counts.expiring}` }, { value: "expired", label: within ? `Ended in ${within} days ${counts.expired}` : `Expired ${counts.expired}` },
     { value: "new", label: `No plan ${counts.new}` },
     ...(counts.inactive ? [{ value: "inactive" as F, label: `Left ${counts.inactive}` }] : []),
   ];
@@ -108,7 +108,8 @@ export default function Members() {
                 <span className="tabular hidden md:block">{m.phone}</span>
                 <span className="hidden md:block">{m.plan ?? <span className="text-muted">No plan</span>}</span>
                 <span className="tabular hidden md:block">{m.end_date ? fmtDate(m.end_date, true) : "—"}</span>
-                <span className="hidden md:block">{m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Left</span>}</span>
+                <span className="hidden md:block">{m.is_active ? <StatusPill m={m} /> : <span className="text-sm text-muted">Left</span>}
+                  {m.has_fingerprint && <span className="ml-2 text-[13px] text-muted">Fingerprint ✓</span>}</span>
               </Link>
               {icons(m)}
             </div>

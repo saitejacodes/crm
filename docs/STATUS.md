@@ -12,7 +12,7 @@
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
-| 5. Simpler dashboard | Built, being checked | this commit |
+| 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, fixes commit |
 | 6. WhatsApp | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
@@ -67,6 +67,17 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 ### Notes
 - The machine's "online" window is now 10 minutes everywhere (it was 5). This also affects the go-live checklist.
 - No screenshots tool was added. Playwright would add about 150 MB, so I'm asking first (question 52).
+
+### Checker fixes (after the review)
+- **Must fix:** on a member's page the plain WhatsApp button filled in "your membership ends on … please renew" even for paid-up members and people with no plan. Now it says just "Hi Ravi, ". The renewal text is used only when the plan is ending soon or has ended and the person hasn't left.
+- Renew soon: members with the same name and end date (a double import) are now always in the same order, so "Show 20 more" never repeats or skips anyone (new test).
+- Today: renewing someone picked with "Renew a member" no longer lowers the "people" count when they weren't in the list. "Show more" no longer overwrites newer figures.
+- A member's History reloads after Check in now and after Edit details. A UPI payment that is waiting or not received is titled "UPI ₹1,000", not "Paid".
+- Members: when opened from "Ended in last 30 days", the chip reads "Ended in 30 days 3", matching the tile. The desktop list shows "Fingerprint ✓" too.
+- The offline banner no longer covers the top bar on phones. The screen-reader alert for "machine offline" no longer hides that it is a link.
+- Service worker: the saved page is refreshed on every visit, so offline opens the latest version, and only JS/CSS files are saved.
+- Demo: the change history now also records different prices, renewals from the old end date, plans, offers and settings. A paid-till change that fails is no longer recorded. Renew soon order and the 12-month visit window match the real app.
+- Still different in the demo: switching a member on or off and the register import aren't recorded in its change history, and its register entry uses the period's creation time.
 
 ---
 
@@ -526,3 +537,4 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 50. **Machine offline warning:** shown after 10 minutes without a word from the machine, and the Machine page now uses the same 10 minutes (it was 5). Is 10 minutes right?
 51. **Visits in member history:** one line per month ("Came 12 times in Nov 2026"). Or every single visit?
 52. **Screenshots:** the plan asks for automatic screenshots. That needs Playwright, a new tool of about 150 MB. Add it (demo data only, saved in `docs/screens/`), or skip it?
+53. **Desk staff and change reasons:** staff can open a member's History, so they see why a paid-till date was changed (e.g. "gave 10 days for illness"). The full Change history page is owner only. Should staff see those reasons, or only the owner?

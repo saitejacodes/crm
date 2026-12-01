@@ -296,7 +296,10 @@ function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | 
   const ms = newMembership(m, p, q, "pending");
   const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null, source };
   db.pays.push(pay);
+  const oldEnd = b.from_old_end ? status(m).end_date : null;
   verify(pay, from, by.id, !!b.from_old_end);
+  if (b.from_old_end) logIt(by.id, "renew_from_old_end", "payment", pay.id, { old_end: oldEnd }, { start: ms.start_date, end: ms.end_date, plan: p.name });
+  if (b.amount !== undefined && b.amount !== null) logIt(by.id, "custom_price", "payment", pay.id, { list_price: p.price }, { amount: q.price, plan: p.name, member_id: m.id }, String(b.discount_reason ?? "").trim());
   return pay;
 }
 const fmtD = (d: string) => new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
@@ -393,8 +396,10 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     const data = { name: String(b.name), duration_months: mo, duration_days: mo ? 365 * Math.floor(mo / 12) + 30 * (mo % 12) : Number(b.duration_days),
       price: Number(b.price), description: (b.description as string) || null, is_active: b.is_active !== false };
     if (!(data.duration_days > 0)) fail(422, "set the plan length in months or days");
-    if (!b1) { const p = { id: nid(), ...data }; db.plans.push(p); return p; }
-    const p = db.plans.find((x) => x.id === Number(b1)) ?? fail(404, "Plan not found"); Object.assign(p, data); return p;
+    if (!b1) { const p = { id: nid(), ...data }; db.plans.push(p); logIt(u.id, "plan_create", "plan", p.id, null, data); return p; }
+    const p = db.plans.find((x) => x.id === Number(b1)) ?? fail(404, "Plan not found");
+    logIt(u.id, "plan_update", "plan", p.id, { name: p.name, price: p.price, duration_days: p.duration_days, duration_months: p.duration_months ?? null, is_active: p.is_active }, data);
+    Object.assign(p, data); return p;
   }
 
   if (a === "quotes") {
@@ -420,8 +425,9 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
     if (String(b.ends_on) < String(b.starts_on)) fail(422, "End date is before the start date");
     if (code && db.offers.some((o) => o.code === code && o.id !== Number(b1))) fail(409, "Another offer already uses this code");
     const data = { name: String(b.name), kind: b.kind as O["kind"], value: Number(b.value), starts_on: String(b.starts_on), ends_on: String(b.ends_on), plan_ids: (b.plan_ids as number[]) ?? [], code, new_members_only: !!b.new_members_only, is_active: b.is_active !== false };
-    if (!b1) { const o = { id: nid(), ...data }; db.offers.push(o); return out(o); }
-    const o = db.offers.find((x) => x.id === Number(b1)) ?? fail(404, "Offer not found"); Object.assign(o, data); return out(o);
+    if (!b1) { const o = { id: nid(), ...data }; db.offers.push(o); logIt(u.id, "offer_create", "offer", o.id, null, data); return out(o); }
+    const o = db.offers.find((x) => x.id === Number(b1)) ?? fail(404, "Offer not found");
+    logIt(u.id, "offer_update", "offer", o.id, { ...o }, data); Object.assign(o, data); return out(o);
   }
 
   if (a === "members") {
@@ -556,7 +562,10 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   if (a === "audit") { need(u, "owner"); return auditList(q); }
   if (a === "import") { need(u, "owner"); return importRoute(b1, b); }
   if (a === "settings") {
-    if (M_ === "PUT") { need(u, "owner"); if (b.upi_id && !String(b.upi_id).includes("@")) fail(422, "UPI ID looks wrong (should be like name@bank)"); Object.assign(db.gym, b); }
+    if (M_ === "PUT") { need(u, "owner"); if (b.upi_id && !String(b.upi_id).includes("@")) fail(422, "UPI ID looks wrong (should be like name@bank)");
+      const g = db.gym as Record<string, unknown>, changed = Object.keys(b).filter((k) => k in g && g[k] !== b[k]);
+      if (changed.length) logIt(u.id, "settings_change", "gym_settings", 1, Object.fromEntries(changed.map((k) => [k, g[k]])), Object.fromEntries(changed.map((k) => [k, b[k]])));
+      Object.assign(db.gym, b); }
     return db.gym;
   }
 
@@ -634,7 +643,7 @@ function workoutOut(memberId: number) {
 function renewSoon() {
   const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut);
   return outs.filter((o) => o.status === "expiring" || (o.status === "expired" && o.days_left! >= -30))
-    .sort((x, y) => Math.abs(x.days_left!) - Math.abs(y.days_left!) || Number(x.status === "expired") - Number(y.status === "expired") || x.name.localeCompare(y.name));
+    .sort((x, y) => Math.abs(x.days_left!) - Math.abs(y.days_left!) || Number(x.status === "expired") - Number(y.status === "expired") || (x.name.toLowerCase() < y.name.toLowerCase() ? -1 : x.name.toLowerCase() > y.name.toLowerCase() ? 1 : 0) || x.id - y.id);
 }
 function dashboard(u: U) {
   const t = today();
@@ -681,7 +690,7 @@ function timeline(m: M) {
   for (const r of db.log ?? []) if (r.entity === "member" && r.entity_id === m.id && TIMELINE.includes(r.action))
     items.push({ at: r.at, kind: "change", action: r.action, before: r.before, after: r.after, reason: r.reason, who: r.user_id ? names[r.user_id] ?? "System" : "System" });
   const months = new Map<string, number>();
-  for (const a of db.att.filter((x) => x.member_id === m.id && x.day >= addDays(today(), -365))) months.set(a.day.slice(0, 7), (months.get(a.day.slice(0, 7)) ?? 0) + 1);
+  for (const a of db.att.filter((x) => x.member_id === m.id && x.day >= `${iso(new Date(Number(today().slice(0, 4)), Number(today().slice(5, 7)) - 12, 1))}`)) months.set(a.day.slice(0, 7), (months.get(a.day.slice(0, 7)) ?? 0) + 1);
   for (const [month, count] of months) {
     const [y, mo] = month.split("-").map(Number);
     const last = iso(new Date(y, mo, 0));
@@ -797,12 +806,13 @@ function ownerTool(m: M, tool: string, b: Body): unknown {
   if (tool === "back") { if (userOf(m).is_active) fail(400, "Already active."); userOf(m).is_active = true; syncDevice(m); logIt(ownerId(), "member_back", "member", m.id, { is_active: false }, { is_active: true }, reason); }
   if (tool === "end-date") {
     const want = String(b.paid_till);
-    logIt(ownerId(), "end_date_change", "member", m.id, { paid_till: status(m).end_date }, { paid_till: want }, reason);
+    const was = status(m).end_date;
     const active = msOf(m).filter((x) => x.status === "active" && x.end_date).sort((x, y) => x.end_date!.localeCompare(y.end_date!) || x.id - y.id);
     const last = active.pop() ?? fail(400, "No plan yet. Record a payment, or bring them in from the register.");
     if (want < last.start_date!) fail(400, `Can't be before this period started (${last.start_date}).`);
     if (last.source === "import" || last.source === "adjustment" || want < last.end_date!) last.end_date = want;
     else if (want > last.end_date!) db.ms.push({ ...last, id: nid(), start_date: addDays(last.end_date!, 1), end_date: want, amount: 0, list_price: 0, discount: 0, offer_id: null, discount_note: null, source: "adjustment", created_at: nowStamp() });
+    logIt(ownerId(), "end_date_change", "member", m.id, { paid_till: was }, { paid_till: want }, reason);
     syncDevice(m);
   }
   return memberOut(m);

@@ -63,13 +63,15 @@ export default function Dashboard() {
     setMoreBusy(true);
     try {
       const r = await api<{ items: Member[]; total: number }>(`/api/dashboard/renew-soon?offset=${data.renew_soon.length}&limit=20`);
-      setData({ ...data, renew_soon: [...data.renew_soon, ...r.items], renew_soon_total: r.total });
+      setData((d) => d && { ...d, renew_soon: [...d.renew_soon, ...r.items.filter((x) => !d.renew_soon.some((y) => y.id === x.id))], renew_soon_total: r.total });
     } catch (e) { toast((e as Error).message); } finally { setMoreBusy(false); }
   }
 
   function renewed(msg: string) {
     // the row leaves the list now; the full numbers come back from the server a moment later
-    if (data && renewing) setData({ ...data, renew_soon: data.renew_soon.filter((m) => m.id !== renewing.id), renew_soon_total: Math.max(0, data.renew_soon_total - 1) });
+    const id = renewing?.id;
+    setData((d) => d && d.renew_soon.some((m) => m.id === id)
+      ? { ...d, renew_soon: d.renew_soon.filter((m) => m.id !== id), renew_soon_total: Math.max(0, d.renew_soon_total - 1) } : d);
     setRenewing(null);
     toast(msg);
     reload();
@@ -101,8 +103,8 @@ export default function Dashboard() {
         </Link>
       )}
       {m.offline && m.last_seen && (
-        <Link to={owner ? "/machine" : "/attendance"} role="alert" className="block rounded-[10px] bg-plate-red-soft px-4 py-3 text-[#a51f30] hover:text-[#a51f30]">
-          <span aria-hidden>⚠ </span><strong>Fingerprint machine offline since {since(m.last_seen)}.</strong> Check its power and internet.
+        <Link to={owner ? "/machine" : "/attendance"} className="block rounded-[10px] bg-plate-red-soft px-4 py-3 text-[#a51f30] hover:text-[#a51f30]">
+          <span role="alert"><span aria-hidden>⚠ </span><strong>Fingerprint machine offline since {since(m.last_seen)}.</strong> Check its power and internet.</span>
         </Link>
       )}
       {owner && m.has_device && m.sync_mode !== "full" && (

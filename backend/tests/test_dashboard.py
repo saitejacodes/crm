@@ -293,3 +293,15 @@ def test_migration_0007_index(tmp_path):
         names = {i["name"] for i in inspect(conn).get_indexes("memberships")}
         assert "ix_memberships_member_status_end" not in names
         command.upgrade(manage.alembic_config(conn), "head")
+
+
+def test_renew_soon_paging_with_same_names_never_repeats(client, owner):
+    seed(60, fp_every=0)
+    with SessionLocal() as db:  # everyone called the same, as after a double import
+        for u in db.scalars(select(User).where(User.role == "member")):
+            u.name = "Ravi Kumar"
+        db.commit()
+    first = dash(client, owner)["renew_soon"]
+    rest = client.get("/api/dashboard/renew-soon?offset=20", headers=owner).json()["items"]
+    every = [m["id"] for m in first + rest]
+    assert len(every) == len(set(every)) == 28

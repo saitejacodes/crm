@@ -39,7 +39,7 @@ def _renew_soon(outs: list) -> list:
     """Ending within the alert days, or ended in the last 30. Closest to the end date first, on either side;
     on a tie the one still active comes first."""
     due = [o for o in outs if o.status == "expiring" or (o.status == "expired" and o.days_left >= -30)]
-    return sorted(due, key=lambda o: (abs(o.days_left), o.status == "expired", o.name.lower()))
+    return sorted(due, key=lambda o: (abs(o.days_left), o.status == "expired", o.name.lower(), o.id))
 
 
 @router.get("/dashboard")

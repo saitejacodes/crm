@@ -4,7 +4,7 @@ import { api, fmtDate, fmtTime, inr, todayISO, type Admission, type Attendance, 
 import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
 import MemberPicker from "../components/MemberPicker";
-import RemindButton from "../components/RemindButton";
+import RemindButton, { needsReminder } from "../components/RemindButton";
 import RenewModal from "../components/RenewModal";
 import { useSharedPhone } from "../components/SharedPhone";
 import { useApi } from "../hooks";
@@ -45,7 +45,7 @@ export default function MemberDetail() {
     try {
       await api(`/api/attendance/manual/${m!.id}`, { method: "POST" });
       toast(`${m!.name} checked in.`);
-      reloadVisits();
+      reloadVisits(); reloadPay();
     } catch (e) { toast((e as Error).message); }
   }
 
@@ -67,10 +67,8 @@ export default function MemberDetail() {
           <div className="flex w-full flex-col gap-2">
             {staff && <Button onClick={() => setRenew(true)}>Renew</Button>}
             <div className="grid grid-cols-2 gap-2">
-              {gym && (m.status === "expiring" || m.status === "expired")
-                ? <RemindButton m={m} gym={gym.gym_name} label="Remind on WhatsApp" className="col-span-2" />
-                : gym && <RemindButton m={{ ...m, status: "active" }} gym={gym.gym_name} label="WhatsApp" />}
-              <a href={`tel:${m.phone}`} className={`inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-3.5 text-sm font-semibold text-ink hover:border-ink hover:text-ink ${m.status === "expiring" || m.status === "expired" ? "col-span-2" : ""}`}>Call</a>
+              {gym && <RemindButton m={m} gym={gym.gym_name} label={needsReminder(m) ? "Remind on WhatsApp" : "WhatsApp"} className={needsReminder(m) ? "col-span-2" : ""} />}
+              <a href={`tel:${m.phone}`} className={`inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-3.5 text-sm font-semibold text-ink hover:border-ink hover:text-ink ${needsReminder(m) ? "col-span-2" : ""}`}>Call</a>
             </div>
             {staff && <Button variant="line" className="min-h-[44px]" onClick={checkIn} disabled={inToday}>{inToday ? "Checked in today" : "Check in now"}</Button>}
             {staff && <Button variant="ghost" className="min-h-[44px]" onClick={() => setEditing(true)}>Edit details</Button>}
@@ -135,7 +133,7 @@ export default function MemberDetail() {
       {tool === "merge-pick" && <MemberPicker title="Merge with" sub={`The other record of ${m.name}. Its payments and visits move here.`} exclude={m.id}
         onClose={() => setTool(null)} onPick={(o) => setTool(o)} />}
       {tool && typeof tool === "object" && <MergeModal m={m} other={tool} onClose={() => setTool(null)} onDone={afterTool} />}
-      {editing && <EditMember m={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); toast("Details saved."); }} />}
+      {editing && <EditMember m={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); reloadPay(); toast("Details saved."); }} />}
     </div>
   );
 }
@@ -149,7 +147,7 @@ function HistoryRow({ h, owner, onUndo }: { h: TimelineItem; owner: boolean; onU
   let title = "", sub = "", extra: ReactNode = null;
   if (h.kind === "payment") {
     const p = h.payment, voided = p.status === "void";
-    title = `Paid ${inr(p.amount)}${p.plan_name ? ` · ${p.plan_name}` : ""}`;
+    title = `${p.status === "pending" || p.status === "rejected" ? "UPI" : "Paid"} ${inr(p.amount)}${p.plan_name ? ` · ${p.plan_name}` : ""}`;
     sub = `${when(p.verified_at ?? p.created_at!)} · ${p.method === "upi" ? "UPI" : "Cash"}${p.period_start ? ` · ${fmtDate(p.period_start, true)} to ${fmtDate(p.period_end)}` : ""}`
       + (p.status === "pending" ? " · Waiting to be confirmed" : p.status === "rejected" ? " · Not received" : "")
       + (p.discount > 0 ? ` · ${p.discount_note}, ${inr(p.discount)} off` : "");
