@@ -30,6 +30,8 @@ const SAID: Record<string, string> = {
   offer_create: "Added an offer",
   offer_update: "Changed an offer",
   settings_change: "Changed gym details",
+  message_template_change: "Changed a WhatsApp message",
+  message_settings_change: "Changed reminder settings",
   terms_change: "Changed the terms",
   plan_length_months: "Plan switched to calendar months",
 };

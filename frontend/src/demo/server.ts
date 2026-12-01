@@ -3,6 +3,7 @@
    owner-only custom price, rotating check-in code, fingerprint add/remove with saved templates. */
 import { ApiError } from "../api";
 import { TERMS } from "../terms";
+import DEFAULTS from "./messageDefaults.json";
 
 type Role = "owner" | "staff" | "trainer" | "member";
 interface U { id: number; name: string; phone: string; email: string | null; pw: string; role: Role; is_active: boolean }
@@ -13,7 +14,7 @@ interface JR { id: number; token: string; by: number; created_ms: number; expire
   f: Record<string, unknown>; signed_name: string | null; terms_version: number | null; submitted_at: string | null; member_id: number | null; reject_reason: string | null;
   opened_ms?: number | null; edit_key?: string | null; edits?: number }
 interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm;
-  pin: string | null; source: "desk" | "qr_join" | "import" }
+  pin: string | null; source: "desk" | "qr_join" | "import"; lang?: Lang | null }
 interface P { id: number; name: string; duration_days: number; duration_months?: number | null; price: number; description: string | null; is_active: boolean }
 interface MS { id: number; member_id: number; plan_id: number; start_date: string | null; end_date: string | null; amount: number; list_price: number; discount: number; offer_id: number | null; discount_note: string | null; status: string; created_at: string; source?: "app" | "import" | "adjustment" }
 interface PAY { id: number; member_id: number; membership_id: number; amount: number; method: string; utr: string | null; status: string; note: string | null; receipt_no: string | null; created_at: string; verified_at: string | null;
@@ -24,6 +25,10 @@ interface PU { id: number; pin: string; member_id: number | null; punched_at: st
 /** someone on the fingerprint machine, as the machine reported them */
 interface DU { id: number; pin: string; name: string; privilege: number; fp: boolean; member_id: number | null; ignored: boolean }
 type Mode = "off" | "add_only" | "full";
+type Kind = "reminder_before" | "reminder_expired" | "welcome" | "receipt" | "offer";
+type Lang = "en" | "te" | "hi";
+interface ML { id: number; member_id: number; kind: Kind; lang: Lang; status: "opened" | "sent" | "skipped"; text: string; sent_by: number;
+  opened_at: string; outcome_at: string | null; receipt_no: string | null; offer_id: number | null }
 interface DB {
   v: number; seq: number; receipt_seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
@@ -32,6 +37,8 @@ interface DB {
   /** the change history (added later; older saved demos start without it) */
   log?: { id: number; at: string; user_id: number | null; action: string; entity: string; entity_id: number | null;
     before: Record<string, unknown> | null; after: Record<string, unknown> | null; reason: string | null }[];
+  /** WhatsApp (added later; older saved demos start without them) */
+  msgs?: ML[]; tpl?: Record<string, string>; msgSet?: { msg_lang: Lang; before: number[]; after: number[]; upi: boolean };
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
@@ -119,6 +126,9 @@ function seed(): DB {
   db.offers.push({ id: id(), name: "Diwali Offer", kind: "percent", value: 20, starts_on: addDays(t, -3), ends_on: addDays(t, 4), plan_ids: [plan("Quarterly").id, plan("Half-yearly").id, plan("Yearly").id], code: null, new_members_only: false, is_active: true });
   db.offers.push({ id: id(), name: "Gym Anniversary", kind: "flat", value: 500, starts_on: addDays(t, -1), ends_on: addDays(t, 6), plan_ids: [], code: "SV5YRS", new_members_only: false, is_active: true });
   db.offers.push({ id: id(), name: "New Year Offer", kind: "percent", value: 25, starts_on: `${t.slice(0, 4)}-12-28`, ends_on: `${Number(t.slice(0, 4)) + 1}-01-10`, plan_ids: [], code: null, new_members_only: false, is_active: true });
+  // the owner reminded Anjali on WhatsApp two days ago
+  db.msgs = [{ id: id(), member_id: mem("Anjali Gupta").id, kind: "reminder_before", lang: "en", status: "sent", text: "Hi Anjali, your plan ends soon.",
+    sent_by: db.users[0].id, opened_at: new Date(Date.now() - 2 * 86400000).toISOString(), outcome_at: null, receipt_no: null, offer_id: null }];
   // someone filled the QR form a few minutes ago and is waiting at the desk
   db.jr.push({ id: id(), token: "seed-waiting", by: 1, created_ms: Date.now() - 6 * 60000, expires_ms: Date.now() + 14 * 60000, status: "submitted",
     f: { name: "Sneha Patel", phone: "9440123456", gender: "female", dob: "2001-07-21", guardian_name: "Ramesh Patel", address: "Vinayaka Hills, Almasguda",
@@ -159,7 +169,7 @@ function memberOut(m: M) {
   const u = userOf(m), tr = m.trainer_id ? db.users.find((x) => x.id === m.trainer_id) : null;
   return { id: m.id, user_id: u.id, code: m.code, name: u.name, phone: u.phone, email: u.email, gender: m.gender, dob: m.dob, address: m.address,
     emergency_contact: m.emergency_contact, joined_on: m.joined_on, trainer_id: m.trainer_id, trainer_name: tr?.name ?? null, notes: m.notes,
-    is_active: u.is_active, device_enabled: m.device_enabled, device_pin: m.pin, source: m.source, has_fingerprint: m.fp, admission_done: !!m.adm, ...status(m) };
+    is_active: u.is_active, device_enabled: m.device_enabled, device_pin: m.pin, source: m.source, has_fingerprint: m.fp, admission_done: !!m.adm, msg_lang: m.lang ?? null, ...status(m) };
 }
 function admOut(m: M) {
   const u = userOf(m), a = m.adm;
@@ -463,6 +473,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       if (b.is_active !== undefined) mu.is_active = !!b.is_active;
       if (b.password) mu.pw = String(b.password);
       for (const k of ["emergency_contact", "address", "notes", "trainer_id"] as const) if (k in b) (m as unknown as Record<string, unknown>)[k] = b[k] || null;
+      if ("msg_lang" in b) { if (b.msg_lang && !LANGS.includes(b.msg_lang as Lang)) fail(422, "msg_lang: pick English, Telugu or Hindi"); m.lang = (b.msg_lang as Lang) || null; }
       syncDevice(m);
       return memberOut(m);
     }
@@ -556,9 +567,11 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
 
   if (a === "dashboard") {
     need(u, ...STAFF);
-    if (b1 === "renew-soon") { const due = renewSoon(), off = Number(q.get("offset") ?? 0); return { items: due.slice(off, off + Number(q.get("limit") ?? 20)), total: due.length }; }
-    return dashboard(u);
+    const hide = q.get("hide_reminded") === "true";
+    if (b1 === "renew-soon") { const due = renewSoon(hide), off = Number(q.get("offset") ?? 0); return { items: withRemind(due.slice(off, off + Number(q.get("limit") ?? 20))), total: due.length }; }
+    return dashboard(u, hide);
   }
+  if (a === "messages") return messagesRoute(M_, u, b1, b2, b3, q, b);
   if (a === "audit") { need(u, "owner"); return auditList(q); }
   if (a === "import") { need(u, "owner"); return importRoute(b1, b); }
   if (a === "settings") {
@@ -640,22 +653,25 @@ function workoutOut(memberId: number) {
 }
 
 /** Ending within the alert days, or ended in the last 30: closest to the end date first, either side. */
-function renewSoon() {
+function renewSoon(hide = false) {
   const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut);
-  return outs.filter((o) => o.status === "expiring" || (o.status === "expired" && o.days_left! >= -30))
+  const last = lastReminders(), cutoff = addDays(today(), -HIDE_DAYS);
+  return outs.filter((o) => !(hide && last.has(o.id) && gymDay(last.get(o.id)!) >= cutoff)).filter((o) => o.status === "expiring" || (o.status === "expired" && o.days_left! >= -30))
     .sort((x, y) => Math.abs(x.days_left!) - Math.abs(y.days_left!) || Number(x.status === "expired") - Number(y.status === "expired") || (x.name.toLowerCase() < y.name.toLowerCase() ? -1 : x.name.toLowerCase() > y.name.toLowerCase() ? 1 : 0) || x.id - y.id);
 }
-function dashboard(u: U) {
+function dashboard(u: U, hide = false) {
   const t = today();
   const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut);
   const counts = { active: 0, expiring: 0, expired: 0, new: 0, expired_30d: 0 };
   outs.forEach((o) => { counts[o.status]++; if (o.status === "expired" && o.days_left! >= -30) counts.expired_30d++; });
-  const due = renewSoon();
+  const due = renewSoon(hide);
+  const last = lastReminders();
   const data: Record<string, unknown> = {
     gym_name: db.gym.gym_name, alert_days: db.gym.expiry_alert_days, total_members: outs.length, counts,
     checkins_today: db.att.filter((a) => a.day === t).length,
     pending_payments: db.pays.filter((p) => p.status === "pending").length,
-    renew_soon: due.slice(0, 20), renew_soon_total: due.length,
+    renew_soon: withRemind(due.slice(0, 20)), renew_soon_total: due.length,
+    reminders_due: outs.filter((o) => o.end_date && isDue(o.end_date, last.get(o.id))).length,
     waiting_approval: db.jr.filter((j) => j.status === "submitted").sort((a, b) => a.submitted_at!.localeCompare(b.submitted_at!)).slice(0, 20)
       .map((j) => ({ id: j.id, name: j.f.name, phone: j.f.phone, submitted_at: j.submitted_at, preferred_plan: j.f.preferred_plan_id ? planOf(Number(j.f.preferred_plan_id)).name : null })),
     new_this_month: db.members.filter((m) => m.joined_on.slice(0, 7) === t.slice(0, 7) && m.source !== "import").length,
@@ -689,6 +705,9 @@ function timeline(m: M) {
   for (const x of msOf(m).filter((x) => x.source === "import")) items.push({ at: x.created_at, kind: "register", paid_till: x.end_date, plan: planOf(x.plan_id).name });
   for (const r of db.log ?? []) if (r.entity === "member" && r.entity_id === m.id && TIMELINE.includes(r.action))
     items.push({ at: r.at, kind: "change", action: r.action, before: r.before, after: r.after, reason: r.reason, who: r.user_id ? names[r.user_id] ?? "System" : "System" });
+  for (const x of (db.msgs ?? []).filter((x) => x.member_id === m.id && x.status !== "skipped"))
+    items.push({ at: x.opened_at, kind: "message", message_kind: x.kind, status: x.status, receipt_no: x.receipt_no,
+      offer_name: x.offer_id ? db.offers.find((o) => o.id === x.offer_id)?.name ?? null : null, who: names[x.sent_by] ?? "System" });
   const months = new Map<string, number>();
   for (const a of db.att.filter((x) => x.member_id === m.id && x.day >= `${iso(new Date(Number(today().slice(0, 4)), Number(today().slice(5, 7)) - 12, 1))}`)) months.set(a.day.slice(0, 7), (months.get(a.day.slice(0, 7)) ?? 0) + 1);
   for (const [month, count] of months) {
@@ -1043,6 +1062,211 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
       ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start, "join");
     j.status = "approved"; j.member_id = m.id;
     logIt(u.id, "join_approve", "join_request", j.id, null, { member_id: m.id, code: m.code, plan: planOf(Number(b.plan_id)).name });
-    return { member: memberOut(m), receipt_no: pay.receipt_no, machine_user_id: m.pin, sync_mode: db.sync_mode, valid_till: status(m).end_date, amount: pay.amount };
+    return { member: memberOut(m), receipt_no: pay.receipt_no, machine_user_id: m.pin, sync_mode: db.sync_mode, valid_till: status(m).end_date, amount: pay.amount, renewed: !!renewId };
   } catch (e) { db = JSON.parse(before); throw e; }
+}
+
+/* ---------------- WhatsApp (mirror backend/app/messaging.py and routers/messages.py) ---------------- */
+const KINDS: Kind[] = ["reminder_before", "reminder_expired", "welcome", "receipt", "offer"];
+const REMINDERS: Kind[] = ["reminder_before", "reminder_expired"];
+const LANGS: Lang[] = ["en", "te", "hi"];
+const DEF = DEFAULTS as Record<Kind, Record<Lang, string>>;
+const MAX_LEN = 700, CATCH_UP = 2, HIDE_DAYS = 2;
+const COMMON = ["first_name", "name", "member_code", "gym_name", "gym_phone", "timings", "upi_id"];
+const PH: Record<Kind, string[]> = {
+  reminder_before: [...COMMON, "plan", "end_date", "days_left", "price"], reminder_expired: [...COMMON, "plan", "end_date", "days_left", "price"],
+  welcome: [...COMMON, "plan", "end_date"], receipt: [...COMMON, "plan", "end_date", "receipt_no", "amount"],
+  offer: [...COMMON, "plan", "price", "offer_name", "offer_price", "end_date"],
+};
+const ALL_WORDS = [...new Set(Object.values(PH).flat())];
+const KIND_NAME: Record<Kind, string> = { reminder_before: "before-the-end", reminder_expired: "after-it-ended", welcome: "welcome", receipt: "receipt", offer: "offer" };
+const msgSet = () => db.msgSet ?? { msg_lang: "en" as Lang, before: [7, 3, 1], after: [1, 3, 7], upi: false };
+const tplOf = (k: Kind, l: Lang) => db.tpl?.[`${k}/${l}`] ?? DEF[k][l];
+const inrDigits = (n: number) => n.toLocaleString("en-IN");
+const dayText = (d: string | null) => (d ? `${Number(d.slice(8, 10))} ${new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { month: "short" })} ${d.slice(0, 4)}` : "");
+const gymDay = (at: string) => gymISO(gymClock(Date.parse(at)));
+const render = (body: string, v: Record<string, unknown>) => body.replace(/\{([a-z_]+)\}/g, (_, w) => (v[w] === undefined || v[w] === null ? "" : String(v[w])));
+
+function checkTpl(kind: Kind, body: string) {
+  if (!body.trim() || body.length > MAX_LEN) fail(422, `Write the message (up to ${MAX_LEN} letters).`);
+  for (const [, w] of body.matchAll(/\{([a-z_]+)\}/g)) {
+    if (!ALL_WORDS.includes(w)) fail(422, `{${w}} isn't something the app can fill in. Tap one of the buttons.`);
+    if (!PH[kind].includes(w)) fail(422, `{${w}} can only be used in the ${KIND_NAME[KINDS.find((k) => PH[k].includes(w))!]} message.`);
+  }
+  if (/[{}]/.test(body.replace(/\{[a-z_]+\}/g, ""))) fail(422, "Use { and } only around the words from the list.");
+  if (!MEMBER_APP && /\bapp\b|యాప్|ऐप/i.test(body)) fail(422, "The members' app is off, so don't ask people to use the app.");
+}
+
+/** When each member was last reminded (a skipped message doesn't count). */
+function lastReminders() {
+  const out = new Map<number, string>();
+  for (const x of db.msgs ?? []) if (REMINDERS.includes(x.kind) && x.status !== "skipped" && (!out.has(x.member_id) || x.opened_at > out.get(x.member_id)!)) out.set(x.member_id, x.opened_at);
+  return out;
+}
+/** Due when the latest reminder day (at most CATCH_UP days old) came after the last reminder. */
+function isDue(end: string, last: string | undefined) {
+  const t = today(), s = msgSet();
+  const ok = [...s.before.map((d) => addDays(end, -d)), ...s.after.map((d) => addDays(end, d))].filter((d) => addDays(t, -CATCH_UP) <= d && d <= t).sort();
+  const p = ok[ok.length - 1];
+  return !!p && (!last || gymDay(last) < p);
+}
+const reminderKind = (m: M): Kind => ((status(m).days_left ?? 0) < 0 ? "reminder_expired" : "reminder_before");
+const offOf = (o: O, price: number) => Math.max(0, Math.min(price, o.kind === "percent" ? Math.floor(price * o.value / 100) : o.value));
+
+function offerPlan(o: O, m: M) {
+  const own = msOf(m).filter((x) => x.status === "active" && x.end_date).sort((a, b) => b.end_date!.localeCompare(a.end_date!))[0];
+  if (own && (!o.plan_ids.length || o.plan_ids.includes(own.plan_id))) return planOf(own.plan_id);
+  return db.plans.filter((p) => p.is_active && (!o.plan_ids.length || o.plan_ids.includes(p.id))).sort((a, b) => a.duration_days - b.duration_days || a.id - b.id)[0] ?? null;
+}
+
+function prepareMsg(m: M, kind: Kind, o: { pay?: PAY; offer?: O; lang?: string | null } = {}) {
+  const s = msgSet(), u = userOf(m), st = status(m), g = db.gym;
+  const lang: Lang = LANGS.includes(o.lang as Lang) ? (o.lang as Lang) : m.lang ?? s.msg_lang;
+  const plan = st.plan ? db.plans.find((p) => p.name === st.plan) ?? null : null;
+  const v: Record<string, unknown> = { first_name: u.name.split(" ")[0], name: u.name, member_code: m.code, gym_name: g.gym_name, gym_phone: g.phone,
+    timings: g.timings, upi_id: g.upi_id, plan: st.plan ?? "", end_date: dayText(st.end_date), days_left: st.days_left === null ? "" : Math.max(st.days_left, 0) };
+  let price: number | null = null;
+  if (plan && REMINDERS.includes(kind)) { price = quote(db, plan, m, null).price; v.price = inrDigits(price); }
+  if (kind === "receipt" && o.pay) {
+    const ms = db.ms.find((x) => x.id === o.pay!.membership_id);
+    Object.assign(v, { receipt_no: o.pay.receipt_no ?? "", amount: inrDigits(o.pay.amount), plan: ms ? planOf(ms.plan_id).name : v.plan, end_date: ms?.end_date ? dayText(ms.end_date) : v.end_date });
+  }
+  if (kind === "offer" && o.offer) {
+    const p = offerPlan(o.offer, m) ?? plan;
+    if (p) Object.assign(v, { plan: p.name, price: inrDigits(p.price), offer_price: inrDigits(p.price - offOf(o.offer, p.price)) });
+    v.offer_name = o.offer.name;
+  }
+  const body = tplOf(kind, lang);
+  let text = render(body, v);
+  if (kind === "offer" && o.offer?.code) text += `\nCode: ${o.offer.code}`;
+  if (REMINDERS.includes(kind) && s.upi && g.upi_id)
+    text += `\nPay by UPI: upi://pay?pa=${encodeURIComponent(g.upi_id).replace("%40", "@")}&pn=${encodeURIComponent(g.upi_payee_name || g.gym_name)}${price ? `&am=${price}.00` : ""}&cu=INR&tn=${encodeURIComponent(m.code)}`;
+  const last = lastReminders().get(m.id) ?? null;
+  const out = { kind, lang, member_id: m.id, channel: "wa_link", text, phone: null as string | null, links: null as { app: string; web: string } | null,
+    problem: null as string | null, problem_text: null as string | null, last_reminded_at: last };
+  let ph = u.phone.replace(/\D/g, "");
+  for (const pre of ["0091", "91", "0"]) if (ph.length > 10 && ph.startsWith(pre)) ph = ph.slice(pre.length);
+  if (body.includes("{upi_id}") && !g.upi_id) Object.assign(out, { problem: "upi_id", problem_text: "Add the gym's UPI ID in Gym details first." });
+  else if (!/^[6-9]\d{9}$/.test(ph)) Object.assign(out, { problem: "phone", problem_text: `The mobile number ${u.phone} looks wrong.` });
+  else { const t = encodeURIComponent(text); Object.assign(out, { phone: ph, links: { app: `https://wa.me/91${ph}?text=${t}`, web: `https://web.whatsapp.com/send?phone=91${ph}&text=${t}` } }); }
+  return out;
+}
+
+function withRemind(rows: ReturnType<typeof memberOut>[]) {
+  const last = lastReminders();
+  return rows.map((o) => { const m = memberById(o.id); return { ...o, remind: prepareMsg(m, reminderKind(m)), last_reminded_at: last.get(o.id) ?? null, due_today: !!o.end_date && isDue(o.end_date, last.get(o.id)) }; });
+}
+
+function runningOffer(id: number) {
+  const o = db.offers.find((x) => x.id === id) ?? fail(404, "Offer not found"), t = today();
+  if (!(o.is_active && o.starts_on <= t && t <= o.ends_on)) fail(400, "This offer isn't running today.");
+  return o;
+}
+
+function msgSettingsOut() {
+  const s = msgSet();
+  return { msg_lang: s.msg_lang, remind_before: s.before, remind_after: s.after, upi_link: s.upi, has_upi_id: !!db.gym.upi_id, member_app: MEMBER_APP, placeholders: PH,
+    templates: KINDS.flatMap((k) => LANGS.map((l) => ({ kind: k, lang: l, body: tplOf(k, l), is_default: !db.tpl?.[`${k}/${l}`], default_body: DEF[k][l] }))) };
+}
+
+function messagesRoute(M_: string, u: U, b1: string, b2: string, b3: string, q: URLSearchParams, b: Body): unknown {
+  if (b1 === "settings") {
+    need(u, "owner");
+    if (M_ === "PUT") {
+      const okDays = (v: unknown, low: number) => Array.isArray(v) && v.length <= 6 && new Set(v).size === v.length && v.every((d) => Number.isInteger(d) && d >= low && d <= 60);
+      if (!okDays(b.remind_before, 0) || !okDays(b.remind_after, 1)) fail(422, "Use numbers from 0 to 60, like 7, 3, 1.");
+      if (b.upi_link && !db.gym.upi_id) fail(400, "Add the gym's UPI ID in Gym details first.");
+      const old = msgSet();
+      const nw = { msg_lang: (LANGS.includes(b.msg_lang as Lang) ? b.msg_lang : "en") as Lang, before: [...(b.remind_before as number[])].sort((x, y) => y - x),
+        after: [...(b.remind_after as number[])].sort((x, y) => x - y), upi: !!b.upi_link };
+      if (JSON.stringify(old) !== JSON.stringify(nw)) logIt(u.id, "message_settings_change", "gym_settings", 1, { ...old }, { ...nw });
+      db.msgSet = nw;
+    }
+    return msgSettingsOut();
+  }
+  if (b1 === "templates") {
+    need(u, "owner");
+    const kind = b2 as Kind, lang = b3 as Lang, key = `${kind}/${lang}`;
+    if (!KINDS.includes(kind) || !LANGS.includes(lang)) fail(404, "There's no such message.");
+    const old = tplOf(kind, lang);
+    if (M_ === "PUT") {
+      checkTpl(kind, String(b.body ?? ""));
+      (db.tpl ??= {})[key] = String(b.body);
+      logIt(u.id, "message_template_change", "message_templates", null, { kind, lang, body: old }, { kind, lang, body: b.body });
+    } else if (M_ === "DELETE" && db.tpl?.[key] !== undefined) {
+      delete db.tpl[key];
+      logIt(u.id, "message_template_change", "message_templates", null, { kind, lang, body: old }, { kind, lang, default: true });
+    }
+    return { kind, lang, body: tplOf(kind, lang), is_default: !db.tpl?.[key], default_body: DEF[kind][lang] };
+  }
+  if (b1 === "preview") {
+    need(u, "owner");
+    const kind = b.kind as Kind; checkTpl(kind, String(b.body ?? ""));
+    const plan = db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days || x.id - y.id)[0];
+    const t = today(), offer = db.offers.find((o) => o.is_active && o.starts_on <= t && t <= o.ends_on);
+    const price = plan?.price ?? 1000, off = offer ? offOf(offer, price) : Math.floor(price / 10);
+    return { text: render(String(b.body), { first_name: "Ravi", name: "Ravi Kumar", member_code: "M0001", gym_name: db.gym.gym_name, gym_phone: db.gym.phone,
+      timings: db.gym.timings, upi_id: db.gym.upi_id || "(your UPI ID)", plan: plan?.name ?? "Monthly", end_date: dayText(addDays(t, 3)), days_left: 3,
+      price: inrDigits(price), receipt_no: "R2612-00010", amount: inrDigits(price), offer_name: offer?.name ?? "Festival offer", offer_price: inrDigits(Math.max(0, price - off)) }) };
+  }
+  need(u, ...STAFF);
+  if (b1 === "prepare") {
+    let kind = q.get("kind") ?? "", pay: PAY | undefined, memberId = Number(q.get("member_id") ?? 0);
+    if (kind === "receipt") {
+      pay = db.pays.find((p) => p.receipt_no === (q.get("receipt_no") ?? "")) ?? fail(404, "Receipt not found");
+      if (pay.status === "void") fail(409, "This payment was recorded by mistake, so there's no receipt to send.");
+      memberId = pay.member_id;
+    }
+    if (!memberId) fail(400, "Say which member.");
+    const m = memberById(memberId);
+    if (kind === "reminder") kind = reminderKind(m);
+    if (!KINDS.includes(kind as Kind)) fail(422, "Unknown message.");
+    if (REMINDERS.includes(kind as Kind)) {
+      if (!userOf(m).is_active) fail(400, "They left the gym.");
+      if (!status(m).end_date) fail(400, "They have no plan yet.");
+    }
+    let offer: O | undefined;
+    if (kind === "offer") {
+      offer = runningOffer(Number(q.get("offer_id") ?? 0));
+      const p = offerPlan(offer, m);
+      if (!p || !applies(offer, p, m)) fail(400, "This offer isn't running for them today.");
+    }
+    return prepareMsg(m, kind as Kind, { pay, offer, lang: q.get("lang") });
+  }
+  if (b1 === "log" && M_ === "POST") {
+    memberById(Number(b.member_id));
+    const row: ML = { id: nid(), member_id: Number(b.member_id), kind: b.kind as Kind, lang: (b.lang as Lang) ?? "en", status: "opened", text: String(b.text ?? ""),
+      sent_by: u.id, opened_at: new Date().toISOString(), outcome_at: null, receipt_no: (b.receipt_no as string) ?? null, offer_id: (b.offer_id as number) ?? null };
+    (db.msgs ??= []).push(row);
+    return { id: row.id, opened_at: row.opened_at };
+  }
+  if (b1 === "round") {
+    const outs = db.members.filter((m) => userOf(m).is_active).map(memberOut), last = lastReminders(), t = today();
+    let chosen: { m: M; p: ReturnType<typeof prepareMsg> }[] = [];
+    if (q.get("kind") === "reminders") {
+      const due = outs.filter((o) => o.end_date && isDue(o.end_date, last.get(o.id)));
+      const order = renewSoon().filter((o) => due.some((d) => d.id === o.id));
+      const rest = due.filter((o) => !order.some((x) => x.id === o.id)).sort((x, y) => Math.abs(x.days_left!) - Math.abs(y.days_left!) || x.name.localeCompare(y.name) || x.id - y.id);
+      chosen = [...order, ...rest].map((o) => { const m = memberById(o.id); return { m, p: prepareMsg(m, reminderKind(m)) }; });
+    } else {
+      const offer = runningOffer(Number(q.get("offer_id") ?? 0));
+      const sent = new Set((db.msgs ?? []).filter((x) => x.offer_id === offer.id && x.status !== "skipped").map((x) => x.member_id));
+      const lo = addDays(t, -90), hi = addDays(t, 30);
+      for (const o of [...outs].sort((x, y) => (x.end_date ?? "9999").localeCompare(y.end_date ?? "9999") || x.name.localeCompare(y.name) || x.id - y.id)) {
+        if (sent.has(o.id) || !o.end_date || o.end_date < lo || o.end_date > hi) continue;
+        const m = memberById(o.id), p = offerPlan(offer, m);
+        if (!p || !applies(offer, p, m)) continue;
+        chosen.push({ m, p: prepareMsg(m, "offer", { offer }) });
+      }
+    }
+    return { total: chosen.length, items: chosen.map(({ m, p }) => { const o = memberOut(m);
+      return { member: { id: o.id, code: o.code, name: o.name, plan: o.plan, status: o.status, days_left: o.days_left, end_date: o.end_date }, kind: p.kind, prepared: p }; }) };
+  }
+  if (b2 === "outcome" && M_ === "POST") {
+    const row = (db.msgs ?? []).find((x) => x.id === Number(b1)) ?? fail(404, "Message not found");
+    if (row.status !== "opened" || Date.now() - Date.parse(row.opened_at) > 86400000) fail(409, "Too late to change this.");
+    row.status = b.status === "sent" ? "sent" : "skipped"; row.outcome_at = new Date().toISOString();
+    return { id: row.id, status: row.status };
+  }
+  return fail(404, "Not found");
 }

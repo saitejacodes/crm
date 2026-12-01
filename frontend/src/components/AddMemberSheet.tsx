@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  addDaysISO, api, ApiError, fmtDate, inr, IS_DEMO, joinUrl, todayISO, type Approved, type JoinRequest, type Member,
+  addDaysISO, api, ApiError, fmtDate, inr, IS_DEMO, joinUrl, shareLink, todayISO, type Approved, type JoinRequest, type Member,
   type PublicJoin, type Quote,
 } from "../api";
 import { useAuth } from "../auth";
 import { TEXT } from "../joinText";
-import { Button, ErrorText, Field, Segmented, Spinner } from "../ui";
+import { Button, ErrorText, Field, Segmented, Sheet, Spinner } from "../ui";
 import JoinForm, { joinBody, type JoinValues } from "./JoinForm";
+import WhatsAppButton from "./RemindButton";
 
 /** A short beep and a buzz when the visitor sends the form, so the owner looks up. */
 function ping() {
@@ -20,29 +21,6 @@ function ping() {
     o.start(); o.stop(ctx.currentTime + 0.18);
     o.onended = () => ctx.close();
   } catch { /* no sound */ }
-}
-
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = overflow; };
-  }, []);
-  return (
-    <div className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-chalk sm:bg-[rgba(12,31,43,.55)] sm:p-6">
-      <div role="dialog" aria-modal="true" aria-label={title} className="min-h-full bg-chalk sm:mx-auto sm:min-h-0 sm:max-w-[600px] sm:rounded-xl">
-        <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-white px-4 py-2 sm:rounded-t-xl">
-          <h2 className="h-display flex-1 truncate text-[24px] font-bold">{title}</h2>
-          <button onClick={onClose} className="min-h-[44px] min-w-[44px] rounded-md px-3 font-semibold text-muted hover:text-ink">Close</button>
-        </div>
-        <div className="space-y-4 px-4 pb-[calc(env(safe-area-inset-bottom)+24px)] pt-4">{children}</div>
-      </div>
-    </div>
-  );
 }
 
 type Stage = { s: "qr" } | { s: "approve"; jr: JoinRequest; stale?: boolean } | { s: "done"; r: Approved };
@@ -134,7 +112,7 @@ function QrStage({ onSubmitted }: { onSubmitted: (jr: JoinRequest) => void }) {
           {live && <Button variant="line" onClick={() => setShowLink(!showLink)}>{showLink ? "Hide link" : "Show link"}</Button>}
           {live && <Button variant="line" onClick={() => navigator.clipboard?.writeText(url).then(() => setErr(""), () => setShowLink(true))}>Copy link</Button>}
           {live && <a className="inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-4 font-semibold text-ink hover:border-ink hover:text-ink"
-            href={`https://wa.me/?text=${encodeURIComponent(`Fill the SV Fitness Gym admission form (valid 20 minutes): ${url}`)}`} target="_blank" rel="noopener">Share on WhatsApp</a>}
+            href={shareLink(`Fill the gym admission form (works for 20 minutes): ${url}`)} target="_blank" rel="noopener">Share on WhatsApp</a>}
         </div>
         {IS_DEMO && live && <SimulateVisitor token={req!.token} />}
       </div>
@@ -360,7 +338,13 @@ function DoneStage({ r, onDone }: { r: Approved; onDone: () => void }) {
         {r.sync_mode === "off" && <p className="text-sm text-[#6b5100]">The machine is read-only for now, so add User ID {r.machine_user_id} on the machine by hand.</p>}
         <p className={`mt-2 font-semibold ${finger ? "text-[#14663b]" : "text-muted"}`}>{finger ? "Fingerprint saved" : "Waiting for the fingerprint…"}</p>
       </div>
-      <Button size="lg" onClick={onDone}>Done</Button>
+      <div className="grid gap-2">
+        {r.renewed
+          ? <WhatsAppButton query={`kind=receipt&receipt_no=${encodeURIComponent(r.receipt_no)}`} extra={{ receipt_no: r.receipt_no }}
+              label="Send receipt on WhatsApp" className="min-h-[52px]" />
+          : <WhatsAppButton query={`kind=welcome&member_id=${r.member.id}`} label="Send welcome on WhatsApp" className="min-h-[52px]" />}
+        <Button size="lg" onClick={onDone}>Done</Button>
+      </div>
     </div>
   );
 }

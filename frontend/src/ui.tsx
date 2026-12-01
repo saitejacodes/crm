@@ -134,6 +134,30 @@ export function Segmented<T extends string>({ options, value, onChange, label }:
   );
 }
 
+/* ---------- full-screen sheet (phone) / centred panel (desktop) ---------- */
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close.current();
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = overflow; };
+  }, []);
+  return (
+    <div className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-chalk sm:bg-[rgba(12,31,43,.55)] sm:p-6">
+      <div role="dialog" aria-modal="true" aria-label={title} className="min-h-full bg-chalk sm:mx-auto sm:min-h-0 sm:max-w-[600px] sm:rounded-xl">
+        <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-white px-4 py-2 sm:rounded-t-xl">
+          <h2 className="h-display flex-1 truncate text-[24px] font-bold">{title}</h2>
+          <button onClick={onClose} className="min-h-[44px] min-w-[44px] rounded-md px-3 font-semibold text-muted hover:text-ink">Close</button>
+        </div>
+        <div className="space-y-4 px-4 pb-[calc(env(safe-area-inset-bottom)+24px)] pt-4">{children}</div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- modal ---------- */
 export function Modal({ title, sub, onClose, children, wide }:
   { title: string; sub?: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean }) {

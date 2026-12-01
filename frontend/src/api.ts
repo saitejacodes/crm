@@ -9,7 +9,7 @@ export interface Member {
   id: number; user_id: number; code: string; name: string; phone: string; email: string | null;
   gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null;
   joined_on: string; trainer_id: number | null; trainer_name: string | null; notes: string | null;
-  is_active: boolean; device_enabled: boolean | null; device_pin: string | null; source: "desk" | "qr_join" | "import"; has_fingerprint: boolean; admission_done: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
+  is_active: boolean; device_enabled: boolean | null; device_pin: string | null; source: "desk" | "qr_join" | "import"; has_fingerprint: boolean; admission_done: boolean; msg_lang?: "en" | "te" | "hi" | null; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
 }
 export interface Plan { id: number; name: string; duration_days: number; duration_months: number | null; price: number; description: string | null; is_active: boolean }
 /** "1 month", "3 months", "15 days": month plans run 15 Jan to 14 Feb. */
@@ -30,6 +30,7 @@ export type TimelineItem = { at: string } & (
   | { kind: "change"; action: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; reason: string | null; who: string }
   | { kind: "visits"; month: string; count: number }
   | { kind: "joined"; on: string; source: Member["source"] }
+  | { kind: "message"; message_kind: MsgKind; status: "opened" | "sent"; receipt_no: string | null; offer_name: string | null; who: string }
 );
 /** One row of the change history (owner only). */
 export interface AuditEntry {
@@ -100,7 +101,18 @@ export interface JoinRequest {
 }
 export interface Approved {
   member: Member; receipt_no: string; machine_user_id: string; sync_mode: SyncMode; valid_till: string | null; amount: number;
+  renewed?: boolean;
 }
+export type MsgKind = "reminder_before" | "reminder_expired" | "welcome" | "receipt" | "offer";
+export type MsgLang = "en" | "te" | "hi";
+/** One WhatsApp message ready to open, worked out on the server. */
+export interface Prepared {
+  kind: MsgKind; lang: MsgLang; member_id: number; channel: "wa_link"; text: string | null; phone: string | null;
+  links: { app: string; web: string } | null; problem: null | "phone" | "upi_id"; problem_text: string | null;
+  last_reminded_at: string | null;
+}
+/** A "Renew soon" row: the member plus their reminder, ready to open. */
+export type RenewRow = Member & { remind: Prepared; last_reminded_at: string | null; due_today: boolean };
 export interface GymSettings { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number }
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
@@ -137,7 +149,7 @@ export const joinUrl = (token: string) => {
   return IS_DEMO ? `${location.origin}${location.pathname}#/join/${t}` : `${location.origin}/join/${t}`;
 };
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; keepalive?: boolean } = {}): Promise<T> {
   if (IS_DEMO) {
     const { demoApi } = await import("./demo/server");
     try {
@@ -155,7 +167,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
   try {
     res = await fetch(BASE + path, {
       method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
-      headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined, keepalive: opts.keepalive,
     });
   } catch {
     throw new ApiError(0, "Can't reach the server. Check your internet.");
@@ -206,9 +218,26 @@ export const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: GYM_T
 /** The hour (0-23) at the gym right now. */
 export const gymHour = () => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: GYM_TZ }).format(new Date()));
 
-export function whatsappLink(phone: string, text: string) {
-  return `https://wa.me/91${phone}?text=${encodeURIComponent(text)}`;
+/** A 10-digit mobile from what is stored (+91, 0091, 91, a leading 0, spaces and dashes removed), or null.
+ *  The same rule as messaging.wa_phone on the server. */
+export function waPhone(raw: string | null | undefined): string | null {
+  let d = (raw ?? "").replace(/\D/g, "");
+  for (const p of ["0091", "91", "0"]) if (d.length > 10 && d.startsWith(p)) d = d.slice(p.length);
+  return /^[6-9]\d{9}$/.test(d) ? d : null;
 }
+/** Phones and tablets open the WhatsApp app; computers open WhatsApp Web. */
+export const isPhone = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+  || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+/** A chat with this person, with the text typed in. Null when the number can't be a mobile. */
+export function whatsappLink(phone: string, text: string): string | null {
+  const p = waPhone(phone);
+  if (!p) return null;
+  const q = encodeURIComponent(text);
+  return isPhone() ? `https://wa.me/91${p}?text=${q}` : `https://web.whatsapp.com/send?phone=91${p}&text=${q}`;
+}
+/** Share text with anyone (WhatsApp asks who). */
+export const shareLink = (text: string) =>
+  isPhone() ? `https://wa.me/?text=${encodeURIComponent(text)}` : `https://web.whatsapp.com/send?text=${encodeURIComponent(text)}`;
 
 export function ageFrom(dob: string | null | undefined): number | null {
   if (!dob) return null;

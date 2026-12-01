@@ -27,6 +27,9 @@ class Settings:
         self.timezone: str = env.get("GYM_TIMEZONE", "Asia/Kolkata")
         self.tz = ZoneInfo(self.timezone)
         self.member_app_enabled: bool = _flag(env.get("MEMBER_APP_ENABLED"))
+        # link = WhatsApp opens with the message ready and a person presses send. An automatic sender
+        # (WhatsApp Cloud API) would be another mode; it isn't built.
+        self.whatsapp_mode: str = env.get("WHATSAPP_MODE", "link").strip().lower()
         self.checkin_window_seconds: int = 60
         # used only when the gym settings row is first created; the owner can change them in Settings
         self.gym_name: str = env.get("GYM_NAME", "SV Fitness Gym")
@@ -56,6 +59,8 @@ def production_problems(s: Settings = settings) -> list[str]:
     out = []
     if s.env not in ("development", "production"):
         out.append("ENV must be 'development' or 'production'")
+    if s.whatsapp_mode != "link":
+        out.append(f"WHATSAPP_MODE={s.whatsapp_mode} isn't built yet. Use link (WhatsApp opens with the message ready).")
     real_db = not s.database_url.startswith("sqlite")
     if (s.is_production or real_db) and weak_secret(s.jwt_secret):
         out.append("JWT_SECRET must be at least 32 random characters (try: openssl rand -hex 32)")

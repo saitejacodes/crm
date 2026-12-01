@@ -212,7 +212,7 @@ def approve(jr_id: int, body: JoinApproveIn, user: User = Depends(require(*STAFF
     db.commit()
     return {"member": member_out(m, get_gym(db).expiry_alert_days), "receipt_no": pay.receipt_no,
             "machine_user_id": m.device_pin, "sync_mode": sync_mode(db), "valid_till": st["end_date"],
-            "amount": pay.amount}
+            "amount": pay.amount, "renewed": renewed}
 
 
 @router.post("/api/join-requests/{jr_id}/reject")

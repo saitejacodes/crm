@@ -1,0 +1,27 @@
+{
+  "reminder_before": {
+    "en": "Hi {first_name}, your {gym_name} {plan} plan ends on {end_date}. Renew at the reception or pay ₹{price} by UPI to {upi_id}. Thank you!",
+    "te": "నమస్తే {first_name}, మీ {gym_name} {plan} ప్లాన్ {end_date}న ముగుస్తుంది. రిసెప్షన్‌లో రెన్యూ చేయండి లేదా ₹{price} ని UPI ద్వారా {upi_id} కి చెల్లించండి. ధన్యవాదాలు!",
+    "hi": "नमस्ते {first_name}, आपका {gym_name} {plan} प्लान {end_date} को खत्म हो रहा है। रिसेप्शन पर रिन्यू करें या ₹{price} UPI से {upi_id} पर भेजें। धन्यवाद!"
+  },
+  "reminder_expired": {
+    "en": "Hi {first_name}, your {gym_name} membership ended on {end_date}. We miss you! Renew any time at the reception.",
+    "te": "నమస్తే {first_name}, మీ {gym_name} మెంబర్‌షిప్ {end_date}న ముగిసింది. మిమ్మల్ని మిస్ అవుతున్నాం! ఎప్పుడైనా రిసెప్షన్‌లో రెన్యూ చేయండి.",
+    "hi": "नमस्ते {first_name}, आपकी {gym_name} मेंबरशिप {end_date} को खत्म हो गई। हमें आपकी कमी खल रही है! कभी भी रिसेप्शन पर रिन्यू करें।"
+  },
+  "welcome": {
+    "en": "Welcome to {gym_name}, {first_name}! Your member ID is {member_code} and your {plan} plan is valid till {end_date}.\nTimings: {timings}\nPlease put your finger on the fingerprint machine once at the reception so it can let you in.",
+    "te": "{gym_name}కి స్వాగతం, {first_name}! మీ మెంబర్ ID {member_code}. మీ {plan} ప్లాన్ {end_date} వరకు ఉంటుంది.\nసమయాలు: {timings}\nరిసెప్షన్‌లో ఒకసారి ఫింగర్‌ప్రింట్ మెషీన్‌పై మీ వేలు పెట్టండి.",
+    "hi": "{gym_name} में आपका स्वागत है, {first_name}! आपकी मेंबर ID {member_code} है और आपका {plan} प्लान {end_date} तक है।\nसमय: {timings}\nरिसेप्शन पर एक बार फिंगरप्रिंट मशीन पर अपनी उंगली रखें।"
+  },
+  "receipt": {
+    "en": "Hi {first_name}, thank you for your payment to {gym_name}.\nReceipt {receipt_no}: ₹{amount} for {plan}, valid till {end_date}.",
+    "te": "నమస్తే {first_name}, {gym_name}కి చెల్లించినందుకు ధన్యవాదాలు.\nరసీదు {receipt_no}: {plan} కోసం ₹{amount}, {end_date} వరకు.",
+    "hi": "नमस्ते {first_name}, {gym_name} को भुगतान के लिए धन्यवाद।\nरसीद {receipt_no}: {plan} के लिए ₹{amount}, {end_date} तक मान्य।"
+  },
+  "offer": {
+    "en": "Hi {first_name}! {offer_name} at {gym_name}: {plan} for ₹{offer_price} instead of ₹{price}. Renew at the reception. Thank you!",
+    "te": "నమస్తే {first_name}! {gym_name}లో {offer_name}: {plan} ₹{price} బదులు ₹{offer_price} మాత్రమే. రిసెప్షన్‌లో రెన్యూ చేయండి. ధన్యవాదాలు!",
+    "hi": "नमस्ते {first_name}! {gym_name} में {offer_name}: {plan} अब ₹{price} की जगह सिर्फ ₹{offer_price} में। रिसेप्शन पर रिन्यू करें। धन्यवाद!"
+  }
+}

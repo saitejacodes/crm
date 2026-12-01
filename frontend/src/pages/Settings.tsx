@@ -31,7 +31,7 @@ export default function Settings() {
             <Field label="Gym name"><input className="input" value={f.gym_name} onChange={set("gym_name")} required /></Field>
             <div className="grid gap-3 sm:grid-cols-2">
               <Field label="Front desk phone"><input className="input" value={f.phone} onChange={set("phone")} inputMode="tel" /></Field>
-              <Field label="Remind members this many days before expiry"><input className="input" value={f.expiry_alert_days} onChange={set("expiry_alert_days")} inputMode="numeric" /></Field>
+              <Field label="Show as 'ending soon' this many days before the end"><input className="input" value={f.expiry_alert_days} onChange={set("expiry_alert_days")} inputMode="numeric" /></Field>
             </div>
             <Field label="Address"><input className="input" value={f.address} onChange={set("address")} /></Field>
             <Field label="Timings" hint="Shown on the sign-in page."><input className="input" value={f.timings} onChange={set("timings")} /></Field>

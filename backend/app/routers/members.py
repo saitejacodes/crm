@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, selectinload
 from ..auth import STAFF, STAFF_TRAINER, hash_password, require
 from ..db import get_db
 from ..models import (
-    Attendance, AuditLog, DeviceCommand, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
+    Attendance, AuditLog, DeviceCommand, MessageLog, DeviceUser, FingerTemplate, Member, Membership, Payment, Plan, Punch, User,
     WorkoutPlan,
 )
 from ..schemas import (
@@ -231,6 +231,12 @@ def member_timeline(member_id: int, _: User = Depends(require(*STAFF)), db: Sess
                                                AuditLog.action.in_(TIMELINE_ACTIONS))):
         items.append((r.at, {"at": r.at, "kind": "change", "action": r.action, "before": r.before,
                              "after": r.after, "reason": r.reason, "who": names.get(r.user_id, "System")}))
+    for r, who in db.execute(select(MessageLog, User.name).outerjoin(User, User.id == MessageLog.sent_by).where(
+            MessageLog.member_id == m.id, MessageLog.status != "skipped").options(selectinload(MessageLog.payment),
+                                                                                    selectinload(MessageLog.offer))):
+        items.append((r.opened_at, {"at": r.opened_at, "kind": "message", "message_kind": r.kind, "status": r.status,
+                                    "receipt_no": r.payment.receipt_no if r.payment else None,
+                                    "offer_name": r.offer.name if r.offer else None, "who": who or "System"}))
     t = today_local()
     idx = t.year * 12 + t.month - 1 - 11  # the first day of the month 11 months ago: 12 months in all
     since = date(idx // 12, idx % 12 + 1, 1)
@@ -420,7 +426,7 @@ def merge_members(member_id: int, body: MergeIn, owner: User = Depends(require("
     cancel_member_commands(db, other)
     if pin != keep.device_pin:
         cancel_member_commands(db, keep)
-    for model in (Membership, Payment, Punch, DeviceCommand):
+    for model in (Membership, Payment, Punch, DeviceCommand, MessageLog):
         for row in db.scalars(select(model).where(model.member_id == other.id)):
             row.member_id = keep.id
     days = set(db.scalars(select(Attendance.day).where(Attendance.member_id == keep.id)))

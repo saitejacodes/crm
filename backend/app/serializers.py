@@ -22,7 +22,7 @@ def member_out(m: Member, alert_days: int = 7, has_fp: bool | None = None) -> Me
         trainer_name=m.trainer.name if m.trainer else None, notes=m.notes,
         is_active=m.user.is_active, device_enabled=m.device_enabled,
         device_pin=m.device_pin, source=m.source or "desk",
-        has_fingerprint=bool(m.templates) if has_fp is None else has_fp, admission_done=m.terms_accepted_at is not None, **st,
+        has_fingerprint=bool(m.templates) if has_fp is None else has_fp, msg_lang=m.msg_lang, admission_done=m.terms_accepted_at is not None, **st,
     )
 
 

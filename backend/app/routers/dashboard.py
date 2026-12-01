@@ -35,6 +35,29 @@ def _members(db: Session, gym) -> list:
     return members, [member_out(m, gym.expiry_alert_days, m.id in fp) for m in members]
 
 
+def _page(db: Session, gym, members: list, outs: list, offset: int, limit: int, hide_reminded: bool):
+    """One page of Renew soon, each row with its WhatsApp reminder ready, plus how many are due a reminder
+    today. A fixed number of queries however many members there are."""
+    from .. import messaging as msg
+    last = msg.last_reminders(db)
+    due = _renew_soon(outs)
+    if hide_reminded:
+        cutoff = today_local() - timedelta(days=msg.HIDE_DAYS)
+        due = [o for o in due if not (last.get(o.id) and to_local(last[o.id]).date() >= cutoff)]
+    reminders_due = sum(1 for o in outs if o.end_date and msg.is_due(o.end_date, last.get(o.id), gym))
+    by_id = {m.id: m for m in members}
+    templates, offers = msg.load_templates(db), msg.auto_offers(db)
+    items = []
+    for o in due[offset:offset + limit]:
+        m = by_id[o.id]
+        items.append({**o.model_dump(mode="json"),
+                      "remind": msg.prepare(db, gym, m, msg.reminder_kind(m, gym.expiry_alert_days),
+                                            templates=templates, offers=offers, last_reminded=last.get(o.id)),
+                      "last_reminded_at": last[o.id].isoformat() if o.id in last else None,
+                      "due_today": msg.is_due(o.end_date, last.get(o.id), gym)})
+    return items, len(due), reminders_due
+
+
 def _renew_soon(outs: list) -> list:
     """Ending within the alert days, or ended in the last 30. Closest to the end date first, on either side;
     on a tie the one still active comes first."""
@@ -43,7 +66,7 @@ def _renew_soon(outs: list) -> list:
 
 
 @router.get("/dashboard")
-def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
+def dashboard(hide_reminded: bool = Query(False), user: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     gym = get_gym(db)
     t = today_local()
     members, outs = _members(db, gym)
@@ -51,7 +74,7 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
     for o in outs:
         counts[o.status] += 1
     counts["expired_30d"] = sum(1 for o in outs if o.status == "expired" and o.days_left >= -30)
-    due = _renew_soon(outs)
+    page, total, reminders_due = _page(db, gym, members, outs, 0, 20, hide_reminded)
     checkins_today = db.scalar(select(func.count()).select_from(Attendance).where(Attendance.day == t)) or 0
     pending_payments = db.scalar(select(func.count()).select_from(Payment).where(Payment.status == "pending")) or 0
 
@@ -62,8 +85,9 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
         "counts": counts,
         "checkins_today": checkins_today,
         "pending_payments": pending_payments,
-        "renew_soon": [o.model_dump(mode="json") for o in due[:20]],
-        "renew_soon_total": len(due),
+        "renew_soon": page,
+        "renew_soon_total": total,
+        "reminders_due": reminders_due,
         "new_this_month": sum(1 for m in members if m.joined_on >= _month_start(t) and m.source != "import"),
         # filled the QR form, waiting for the owner; oldest first so nobody waits at the desk
         "waiting_approval": [
@@ -133,12 +157,13 @@ def dashboard(user: User = Depends(require(*STAFF)), db: Session = Depends(get_d
 
 
 @router.get("/dashboard/renew-soon")
-def renew_soon(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50),
+def renew_soon(offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50), hide_reminded: bool = Query(False),
                _: User = Depends(require(*STAFF)), db: Session = Depends(get_db)):
     """More of Today's "Renew soon" list, in the same order."""
-    _, outs = _members(db, get_gym(db))
-    due = _renew_soon(outs)
-    return {"items": [o.model_dump(mode="json") for o in due[offset:offset + limit]], "total": len(due)}
+    gym = get_gym(db)
+    members, outs = _members(db, gym)
+    items, total, _due = _page(db, gym, members, outs, offset, limit, hide_reminded)
+    return {"items": items, "total": total}
 
 
 # ---- change history (owner) ----

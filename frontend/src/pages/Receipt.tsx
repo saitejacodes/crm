@@ -1,5 +1,6 @@
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { fmtDate, fmtTime, inr, type Receipt as R } from "../api";
+import WhatsAppButton from "../components/RemindButton";
 import { useApi } from "../hooks";
 import { Button, Spinner, useDocTitle } from "../ui";
 
@@ -28,6 +29,12 @@ export default function Receipt() {
         <Button variant="ghost" onClick={() => (history.length > 1 ? nav(-1) : nav("/payments"))}>Back</Button>
         <Button className="flex-1" onClick={() => window.print()}>Print / Save as PDF</Button>
       </div>
+      {!voided && (
+        <div data-noprint className="mx-auto mb-4 max-w-[420px]">
+          <WhatsAppButton query={`kind=receipt&receipt_no=${encodeURIComponent(r.receipt_no)}`} extra={{ receipt_no: r.receipt_no }}
+            label="Share on WhatsApp" className="w-full" />
+        </div>
+      )}
       <article className="mx-auto max-w-[420px] rounded-xl border border-line bg-white p-6 print:border-0">
         {voided && (
           <p role="alert" className="mb-4 rounded-md bg-[#fbe9eb] px-3 py-2 text-center font-semibold text-[#a51f30]">

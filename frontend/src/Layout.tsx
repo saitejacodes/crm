@@ -22,6 +22,7 @@ const SETUP: Item[] = [
   { to: "/plans", label: "Plans and prices", roles: ["owner"] },
   { to: "/offers", label: "Offers and discounts", roles: ["owner"] },
   { to: "/settings", label: "Gym details and UPI", roles: ["owner"] },
+  { to: "/settings/messages", label: "WhatsApp messages", roles: ["owner"] },
   { to: "/members/import", label: "Bring in existing members", roles: ["owner"] },
   { to: "/history", label: "Change history", roles: ["owner"] },
   { to: "/workouts", label: "Workout plans", roles: ["staff"] },

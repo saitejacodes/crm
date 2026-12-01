@@ -12,10 +12,54 @@
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
-| 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, fixes commit |
-| 6. WhatsApp | Next | — |
+| 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
+| 6. WhatsApp | Done, checker review next | this commit |
+| 7. Login | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 6 report: WhatsApp reminders and messages
+
+### What changed
+- **How sending works:** the app writes the message and opens WhatsApp (the phone app on a phone, WhatsApp Web on a computer). You press send. Nothing goes out by itself. The server writes every message; the app only opens the link. An automatic sender can plug in later at one place (`WHATSAPP_MODE`, only `link` exists now; anything else stops the server starting in production).
+- **Today:**
+  - A **"Send today's reminders (N)"** button opens a one-by-one round: "3 of 12", the message as it will look, **Open WhatsApp** or **Skip**. After WhatsApp opens it asks "Did you press send in WhatsApp?" **Sent ✓ / Not sent**. At the end: "All done. Sent X · Skipped Y." With nobody due: "Nobody needs a reminder today."
+  - Each Renew soon row says **"Reminder due today"** or **"Reminded 2 days ago"**. Its Remind button opens the ready message.
+  - A tick box **"Hide people reminded in the last 2 days"** (remembered on that phone).
+- **When a reminder is due:** 7, 3 and 1 days before the end and 1, 3 and 7 days after (the owner can change these). A day you missed stays due for 2 more days. Once a reminder is opened it isn't due again until the next reminder day. A reminder marked "Not sent" still counts as due.
+- **Other messages:**
+  - **Welcome** after approving a new member, or **Send receipt** when the QR form was a renewal.
+  - **Send receipt on WhatsApp** after a renewal, and **Share on WhatsApp** on the receipt page (not for an undone payment).
+  - **Tell members on WhatsApp** on a running offer: people whose plan ends in the next 30 days or ended in the last 90, who can get that offer and haven't been sent it yet. The offer price is worked out per member. A coded offer adds "Code: SV5YRS" so they can claim it.
+- **A member's page:** "Remind on WhatsApp" when their plan is ending or ended, otherwise a plain "Hi Ravi, " chat. History shows each WhatsApp message (who opened it, sent or only opened). Edit details has **WhatsApp language** (same as the gym, English, Telugu, Hindi).
+- **Wrong mobile numbers:** the button becomes **"Fix phone number"** (opens Edit details); the Members list greys out the WhatsApp icon. Numbers like +91 98765 43210, 0091…, or 098765… are understood; stored numbers are never changed.
+- **New page, More → WhatsApp messages** (owner only):
+  - When to remind (days before and after), the gym's language, and "Add a UPI pay link at the end of reminders" (needs the gym's UPI ID).
+  - Each message in English, Telugu and Hindi: edit it, tap buttons to put in the member's name, plan, end date, price and so on, see a live preview, **Save message** or **Use the original**. Unknown words, words from another message, or "use the app" (while the members' app is off) are refused with a plain reason.
+  - Changes appear in Change history as "Changed a WhatsApp message" and "Changed reminder settings".
+- **Reminders show the price they'd pay today**, offers included, worked out on the server.
+- **Settings:** the expiry box now reads "Show as 'ending soon' this many days before the end", since reminder days are set on the new page.
+- **Migration 0008:** gym message settings, a member's language, the edited messages and a message log. Going back refuses (and changes nothing) if any messages were logged or edited.
+
+### How it was tested
+- Backend: 217 pass on SQLite; on Postgres 216 pass and 1 is skipped. `tests/test_whatsapp.py` has 42 new tests:
+  - phone clean-up, Indian number grouping, text and both links, Telugu/Hindi encoding;
+  - message checks, defaults, save/reset owner-only, preview, settings checks;
+  - member language, UPI line, bad phone;
+  - due days, catch-up, gym-time days, logging, the hide tick box;
+  - reminder round order, offer round (audience, already sent, new-members-only, the code line);
+  - welcome after approve, receipt, left / no plan refused;
+  - constant query count on Today, history, merge;
+  - the demo's default messages match the server's;
+  - migration 0008 up, down and up, and the refusal to go back.
+- Migration 0008 on a copy of the audit DB: 8 members, 7 payments, ₹20,500 unchanged; down and up OK.
+- Frontend: type check, real build and demo build pass. In the demo at 360px: Today's reminder count, the hide tick box, the full round (sent, skipped, not sent; the count drops from 3 to 2), a member's History line, changing a member to Telugu (the reminder switches to Telugu), the WhatsApp messages page (refused word, inserting a word, save, back to the original), an offer round, and the receipt page. No console errors.
+
+### Notes
+- WhatsApp can't tell the app whether you pressed send. "Opened" is recorded the moment WhatsApp opens; Sent / Not sent is your answer in the round.
+- Old browsers' saved demo data has no messages; "Reset demo" shows the sample reminder.
 
 ---
 
@@ -459,6 +503,9 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
   - Staff Today keeps "In the gym today" as its fourth tile. The staff and trainer tabs are unchanged (staff keep the Check in tab, with no Machine tab).
   - There is no trainer home page and no staff filter in Change history.
   - The Team page is hidden from the owner's menu; it still opens at `/team`.
+- Prompt 6:
+  - Staff can use Remind, the reminder round and the offer round (the wording and days are owner only). There is no per-staff limit.
+  - Members can't choose their own language or stop reminders; there is no "stop" reply handling (that needs the WhatsApp Cloud API).
 
 ---
 
@@ -538,3 +585,15 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 51. **Visits in member history:** one line per month ("Came 12 times in Nov 2026"). Or every single visit?
 52. **Screenshots:** the plan asks for automatic screenshots. That needs Playwright, a new tool of about 150 MB. Add it (demo data only, saved in `docs/screens/`), or skip it?
 53. **Desk staff and change reasons:** staff can open a member's History, so they see why a paid-till date was changed (e.g. "gave 10 days for illness"). The full Change history page is owner only. Should staff see those reasons, or only the owner?
+
+### From Prompt 6 (WhatsApp)
+54. **Missed reminder days:** if nobody sent the 3-days-before reminder, it stays due for 2 more days, then waits for the next reminder day. OK?
+55. **Counting as reminded:** a reminder counts as done when WhatsApp opens, unless you tap "Not sent". OK, or only after "Sent ✓"?
+56. **Price in reminders:** reminders say "pay ₹1,000", with any running automatic offer taken off. Keep the price in, or leave it out?
+57. **Offer audience:** "Tell members" goes to people whose plan ends in the next 30 days or ended in the last 90. Right window?
+58. **Default language:** English for everyone, changeable per member and in WhatsApp messages. Or Telugu by default?
+59. **Welcome message:** it gives their member ID, plan, end date and timings, and asks them to put a finger on the machine at the reception. Should it also give the machine user ID?
+60. **Receipt message:** it gives the receipt number and amount but no link, since receipts need a login. OK, or do you want a public receipt link?
+61. **Message history:** the full text of every message is kept forever. Delete after a year?
+62. **Last-day reminder:** there is none on the last day (0). Add 0 to "days before"?
+63. **Automatic sending later:** sending without tapping needs the WhatsApp Cloud API and a separate WhatsApp Business number (not your personal one), plus Meta-approved message wording. Do you want that later, and which number would it use?

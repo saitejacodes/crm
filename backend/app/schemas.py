@@ -166,6 +166,7 @@ class MemberUpdate(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=6, max_length=PASSWORD_MAX)
+    msg_lang: Literal["en", "te", "hi"] | None = None  # WhatsApp language; null = the gym's
 
     _p = field_validator("phone", mode="before")(_phone)
     _t = field_validator("email", "address", "emergency_contact")(_text)
@@ -221,6 +222,7 @@ class MemberOut(BaseModel):
     end_date: date | None
     days_left: int | None
     plan: str | None
+    msg_lang: str | None = None
 
 
 class PaymentOut(BaseModel):

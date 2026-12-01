@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, fmtDate, inr, todayISO, type Offer, type Plan } from "../api";
+import ReminderRound from "../components/ReminderRound";
 import { useApi } from "../hooks";
 import { Button, Empty, ErrorText, Field, Modal, PageTitle, Segmented, Spinner, useToast } from "../ui";
 
@@ -36,6 +37,7 @@ export default function Offers() {
   const { data, error, reload } = useApi<Offer[]>("/api/offers");
   const { data: plans } = useApi<Plan[]>("/api/plans");
   const [edit, setEdit] = useState<{ id: number | null; d: Draft } | null>(null);
+  const [telling, setTelling] = useState<Offer | null>(null);
 
   const off = (o: Pick<Offer, "kind" | "value">) => (o.kind === "percent" ? `${o.value}% off` : `${inr(o.value)} off`);
   const planNames = (ids: number[]) => (!ids.length ? "All plans" : ids.map((i) => plans?.find((p) => p.id === i)?.name).filter(Boolean).join(", "));
@@ -83,6 +85,9 @@ export default function Offers() {
                   <div><dt className="inline text-muted">Who </dt><dd className="inline">{o.new_members_only ? "New members only" : "Everyone"}{o.code ? `, with code ${o.code}` : ", automatic"}</dd></div>
                   <div><dt className="inline text-muted">Used </dt><dd className="inline">{o.times_used} {o.times_used === 1 ? "time" : "times"}</dd></div>
                 </dl>
+                {o.state === "running" && (
+                  <Button variant="line" className="min-h-[44px] w-full" onClick={() => setTelling(o)}>Tell members on WhatsApp</Button>
+                )}
                 <div className="mt-auto flex gap-2 pt-1">
                   <Button size="sm" variant="line" onClick={() => { const { id, state, times_used, ...d } = o; void state; void times_used; setEdit({ id, d }); }}>Edit</Button>
                   {o.state !== "ended" && <Button size="sm" variant="ghost" onClick={() => togglePause(o)}>{o.is_active ? "Pause" : "Turn back on"}</Button>}
@@ -93,6 +98,8 @@ export default function Offers() {
         </div>
       )}
 
+      {telling && <ReminderRound query={`kind=offer&offer_id=${telling.id}`} offerId={telling.id} title={`Tell members: ${telling.name}`}
+        onClose={() => setTelling(null)} />}
       {edit && plans && <OfferForm init={edit.d} id={edit.id} plans={plans} onClose={() => setEdit(null)}
         onSaved={(name) => { setEdit(null); reload(); toast(`${name} saved.`); }} />}
     </div>

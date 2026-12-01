@@ -1,10 +1,10 @@
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, fmtDate, fmtTime, inr, todayISO, type Admission, type Attendance, type Member, type Membership, type Payment, type TimelineItem, type User, type Workout } from "../api";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { api, fmtDate, fmtTime, inr, todayISO, type Admission, type Attendance, type Member, type Membership, type Payment, type TimelineItem, type User, whatsappLink, type Workout } from "../api";
 import { useAuth } from "../auth";
 import AdmissionCard from "../components/AdmissionCard";
 import MemberPicker from "../components/MemberPicker";
-import RemindButton, { needsReminder } from "../components/RemindButton";
+import WhatsAppButton, { needsReminder } from "../components/RemindButton";
 import RenewModal from "../components/RenewModal";
 import { useSharedPhone } from "../components/SharedPhone";
 import { useApi } from "../hooks";
@@ -26,7 +26,9 @@ export default function MemberDetail() {
   const { data: gym } = useApi<{ gym_name: string; member_app?: boolean }>("/api/public/gym");
   const [renew, setRenew] = useState(false);
   const [undo, setUndo] = useState<Payment | null>(null);
-  const [editing, setEditing] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const editing = staff && params.get("edit") === "1";
+  const setEditing = (on: boolean) => setParams(on ? { edit: "1" } : {}, { replace: true });
 
   useDocTitle(m?.name);
   if (!m) return <Spinner error={error} retry={reload} />;
@@ -67,7 +69,11 @@ export default function MemberDetail() {
           <div className="flex w-full flex-col gap-2">
             {staff && <Button onClick={() => setRenew(true)}>Renew</Button>}
             <div className="grid grid-cols-2 gap-2">
-              {gym && <RemindButton m={m} gym={gym.gym_name} label={needsReminder(m) ? "Remind on WhatsApp" : "WhatsApp"} className={needsReminder(m) ? "col-span-2" : ""} />}
+              {staff && needsReminder(m)
+                ? <WhatsAppButton key={`${m.phone}/${m.msg_lang}`} query={`kind=reminder&member_id=${m.id}`} label="Remind on WhatsApp" className="col-span-2" onLogged={reloadPay} />
+                : whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)
+                  ? <a href={whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)!} target="_blank" rel="noopener" className="inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-3.5 text-sm font-semibold text-ink hover:border-ink hover:text-ink">WhatsApp</a>
+                  : <span className="inline-flex min-h-[44px] items-center justify-center rounded-md border border-line px-3 text-center text-[13px] text-muted">Mobile number looks wrong</span>}
               <a href={`tel:${m.phone}`} className={`inline-flex min-h-[44px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-3.5 text-sm font-semibold text-ink hover:border-ink hover:text-ink ${needsReminder(m) ? "col-span-2" : ""}`}>Call</a>
             </div>
             {staff && <Button variant="line" className="min-h-[44px]" onClick={checkIn} disabled={inToday}>{inToday ? "Checked in today" : "Check in now"}</Button>}
@@ -138,6 +144,7 @@ export default function MemberDetail() {
   );
 }
 
+const MSG: Record<string, string> = { reminder_before: "reminder", reminder_expired: "reminder (plan ended)", welcome: "welcome", receipt: "receipt", offer: "offer" };
 const JOINED: Record<string, string> = { qr_join: "from the QR form", desk: "added at the desk", import: "brought in from the register" };
 const when = (at: string) => `${fmtDate(at)}, ${fmtTime(at)}`;
 const day = (v: unknown) => (typeof v === "string" && v ? fmtDate(v) : "—");
@@ -167,6 +174,10 @@ function HistoryRow({ h, owner, onUndo }: { h: TimelineItem; owner: boolean; onU
         {extra}
       </div>
     );
+  }
+  if (h.kind === "message") {
+    title = `WhatsApp: ${MSG[h.message_kind] ?? "message"}${h.receipt_no ? ` ${h.receipt_no}` : ""}${h.offer_name ? ` · ${h.offer_name}` : ""}`;
+    sub = `${when(h.at)} · ${h.who} · ${h.status === "sent" ? "sent" : "WhatsApp opened"}`;
   }
   if (h.kind === "register") { title = "Brought in from the register"; sub = `${when(h.at)} · paid till ${fmtDate(h.paid_till)}`; }
   if (h.kind === "visits") {
@@ -199,7 +210,7 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
   const { data: trainers } = useApi<User[]>("/api/users?role=trainer");
   const [f, setF] = useState({
     name: m.name, phone: m.phone, emergency_contact: m.emergency_contact ?? "", address: m.address ?? "",
-    trainer_id: m.trainer_id ? String(m.trainer_id) : "", notes: m.notes ?? "", password: "",
+    trainer_id: m.trainer_id ? String(m.trainer_id) : "", notes: m.notes ?? "", password: "", msg_lang: m.msg_lang ?? "",
   });
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
@@ -211,7 +222,7 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
     try {
       await api(`/api/members/${m.id}`, {
         method: "PATCH",
-        body: { ...f, trainer_id: f.trainer_id ? Number(f.trainer_id) : null, password: f.password || undefined },
+        body: { ...f, trainer_id: f.trainer_id ? Number(f.trainer_id) : null, password: f.password || undefined, msg_lang: f.msg_lang || null },
       });
       onSaved();
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
@@ -230,6 +241,14 @@ function EditMember({ m, onClose, onSaved }: { m: Member; onClose: () => void; o
           <select className="input" value={f.trainer_id} onChange={set("trainer_id")}>
             <option value="">No trainer</option>
             {trainers?.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </Field>
+        <Field label="WhatsApp language">
+          <select className="input" value={f.msg_lang} onChange={set("msg_lang")}>
+            <option value="">Same as the gym</option>
+            <option value="en">English</option>
+            <option value="te">తెలుగు (Telugu)</option>
+            <option value="hi">हिन्दी (Hindi)</option>
           </select>
         </Field>
         <Field label="Notes for staff"><textarea className="input" rows={2} value={f.notes} onChange={set("notes")} /></Field>

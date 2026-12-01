@@ -38,10 +38,12 @@ def offer_discount(offer: Offer, price: int) -> int:
     return max(0, min(price, d))
 
 
-def quote(db: Session, plan: Plan, member: Member | None, on: date, code: str | None = None) -> Quote:
-    """Best of: offers running automatically today, plus the coupon code if one was given."""
+def quote(db: Session, plan: Plan, member: Member | None, on: date, code: str | None = None,
+          auto_offers: list[Offer] | None = None) -> Quote:
+    """Best of: offers running automatically today, plus the coupon code if one was given.
+    `auto_offers`: the no-code offers, loaded once by a caller that quotes many members."""
     q = Quote(plan_id=plan.id, list_price=plan.price, discount=0, price=plan.price)
-    candidates = list(db.scalars(select(Offer).where(Offer.code.is_(None))))
+    candidates = list(auto_offers) if auto_offers is not None else list(db.scalars(select(Offer).where(Offer.code.is_(None))))
     if code:
         coded = db.scalar(select(Offer).where(Offer.code == code.strip().upper()))
         if coded is None or not offer_applies(coded, plan, member, on):

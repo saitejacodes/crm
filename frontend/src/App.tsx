@@ -16,6 +16,7 @@ const Kiosk = lazy(() => import("./pages/Kiosk"));
 const Machine = lazy(() => import("./pages/Machine"));
 const MemberDetail = lazy(() => import("./pages/MemberDetail"));
 const Members = lazy(() => import("./pages/Members"));
+const Messages = lazy(() => import("./pages/Messages"));
 const Import = lazy(() => import("./pages/Import"));
 const GoLive = lazy(() => import("./pages/GoLive"));
 const Offers = lazy(() => import("./pages/Offers"));
@@ -67,6 +68,7 @@ export default function App() {
           <Route path="members/import" element={<Import />} />
           <Route path="team" element={<Team />} />
           <Route path="settings" element={<Settings />} />
+          <Route path="settings/messages" element={<Messages />} />
           <Route path="history" element={<ChangeHistory />} />
         </>}
         <Route path="*" element={<Navigate to={home} replace />} />

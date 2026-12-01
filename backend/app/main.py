@@ -8,7 +8,9 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from .config import production_problems, settings
-from .routers import attendance, auth, dashboard, devices, imports, join, me, members, offers, payments, plans
+from .routers import (
+    attendance, auth, dashboard, devices, imports, join, me, members, messages, offers, payments, plans,
+)
 
 log = logging.getLogger("gym")
 
@@ -28,7 +30,7 @@ app.add_middleware(
     CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=True,
     allow_methods=["*"], allow_headers=["*"],
 )
-for r in (auth, plans, join, members, payments, attendance, dashboard, me, offers, devices, imports):
+for r in (auth, plans, join, members, payments, attendance, dashboard, me, offers, devices, imports, messages):
     app.include_router(r.router)
 app.include_router(devices.iclock)
 

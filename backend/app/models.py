@@ -1,5 +1,6 @@
 from datetime import date, datetime, timezone
 
+from sqlalchemy import false as sa_false
 from sqlalchemy import (
     JSON, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Text, TypeDecorator, UniqueConstraint,
     text,
@@ -84,6 +85,7 @@ class Member(Base):
     source: Mapped[str] = mapped_column(String(10), default="desk", server_default="desk")  # import | qr_join | desk
     imported_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     health_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # private: owner only
+    msg_lang: Mapped[str | None] = mapped_column(String(2), nullable=True)  # WhatsApp language; empty = the gym's
     signed_name: Mapped[str | None] = mapped_column(String(80), nullable=True)  # typed as the signature
     terms_version_id: Mapped[int | None] = mapped_column(ForeignKey("terms_versions.id"), nullable=True)
 
@@ -192,6 +194,11 @@ class GymSettings(Base):
     checkin_secret: Mapped[str] = mapped_column(String(64))
     # off = only read the machine; add_only = add/update, never delete; full = also remove expired
     device_sync_mode: Mapped[str] = mapped_column(String(10), default="off", server_default="off")
+    # WhatsApp: the language messages use, which days to remind on, and an optional tap-to-pay UPI line
+    msg_lang: Mapped[str] = mapped_column(String(2), default="en", server_default="en")
+    remind_before: Mapped[str] = mapped_column(String(40), default="7,3,1", server_default="7,3,1")
+    remind_after: Mapped[str] = mapped_column(String(40), default="1,3,7", server_default="1,3,7")
+    upi_link_in_reminder: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
 
 
 class Offer(Base):
@@ -352,3 +359,38 @@ class JoinRequest(Base):
     user_agent: Mapped[str | None] = mapped_column(String(200), nullable=True)
 
     preferred_plan: Mapped["Plan | None"] = relationship(foreign_keys=[preferred_plan_id])
+
+
+class MessageTemplate(Base):
+    """The owner's own wording for one WhatsApp message in one language. The defaults live in code."""
+    __tablename__ = "message_templates"
+    __table_args__ = (UniqueConstraint("kind", "lang", name="uq_message_template_kind_lang"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    lang: Mapped[str] = mapped_column(String(2))
+    body: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class MessageLog(Base):
+    """A WhatsApp message the desk opened for a member. status: opened (WhatsApp opened with the text),
+    sent (they said they pressed send), skipped (they said they didn't). kind: reminder_before |
+    reminder_expired | welcome | receipt | offer. channel: wa_link today; an API sender later."""
+    __tablename__ = "message_log"
+    __table_args__ = (Index("ix_message_log_member_kind_at", "member_id", "kind", "opened_at"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    member_id: Mapped[int] = mapped_column(ForeignKey("members.id"))
+    kind: Mapped[str] = mapped_column(String(20))
+    lang: Mapped[str] = mapped_column(String(2))
+    channel: Mapped[str] = mapped_column(String(10), default="wa_link", server_default="wa_link")
+    status: Mapped[str] = mapped_column(String(10), default="opened", server_default="opened")
+    text: Mapped[str] = mapped_column(Text)
+    sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    outcome_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id"), nullable=True)
+    offer_id: Mapped[int | None] = mapped_column(ForeignKey("offers.id"), nullable=True)
+
+    payment: Mapped["Payment | None"] = relationship()
+    offer: Mapped["Offer | None"] = relationship()

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { addDaysISO, api, fmtDate, inr, type Member, type Payment, type Quote } from "../api";
 import { useAuth } from "../auth";
+import WhatsAppButton from "./RemindButton";
 import { useApi } from "../hooks";
 import { Button, ErrorText, Field, Modal, Segmented } from "../ui";
 
@@ -61,6 +62,8 @@ export default function RenewModal({ member, onClose, onDone }: { member: Member
         <p className="text-lg"><strong>{first} is paid till {fmtDate(saved.period_end)}</strong></p>
         <p className="tabular text-muted">{inr(saved.amount)} {saved.method === "upi" ? "UPI" : "cash"} · Receipt {saved.receipt_no}</p>
         <div className="grid grid-cols-2 gap-2">
+          {saved.receipt_no && <WhatsAppButton query={`kind=receipt&receipt_no=${encodeURIComponent(saved.receipt_no)}`}
+            extra={{ receipt_no: saved.receipt_no }} label="Send receipt on WhatsApp" className="col-span-2 min-h-[48px]" />}
           <Link to={`/receipts/${saved.receipt_no}`} className="inline-flex min-h-[48px] items-center justify-center rounded-md border border-[#cfd3ce] bg-white px-4 font-semibold text-ink hover:border-ink">Open receipt</Link>
           <Button className="min-h-[48px]" onClick={() => onDone(`${first} is paid till ${fmtDate(saved.period_end)}.`)}>Done</Button>
         </div>

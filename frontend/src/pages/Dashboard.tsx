@@ -1,22 +1,21 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, fmtDate, fmtTime, GYM_TZ, gymHour, inr, todayISO, type Member, type Payment } from "../api";
+import { api, fmtDate, fmtTime, GYM_TZ, gymHour, inr, todayISO, type Member, type Payment, type RenewRow } from "../api";
 import { useAuth } from "../auth";
 import AddMemberSheet from "../components/AddMemberSheet";
 import MemberPicker from "../components/MemberPicker";
-import RemindButton from "../components/RemindButton";
+import ReminderRound from "../components/ReminderRound";
+import WhatsAppButton, { remindedText } from "../components/RemindButton";
 import RenewModal from "../components/RenewModal";
 import { useApi } from "../hooks";
 import { InstallHint } from "../pwa";
 import { Button, Empty, Panel, PlateDot, Spinner, statusText, useToast } from "../ui";
 
-export { reminderText } from "../components/RemindButton";
-
 interface Dash {
   gym_name: string; alert_days: number; total_members: number; checkins_today: number; pending_payments: number;
   new_this_month: number;
   counts: Record<"active" | "expiring" | "expired" | "new" | "expired_30d", number>;
-  renew_soon: Member[]; renew_soon_total: number;
+  renew_soon: RenewRow[]; renew_soon_total: number; reminders_due: number;
   waiting_approval: { id: number; name: string; phone: string; submitted_at: string; preferred_plan: string | null }[];
   revenue_by_month?: { month: string; amount: number }[]; revenue_this_month?: number; revenue_today?: number;
   attendance_14d: { day: string; count: number }[];
@@ -40,7 +39,9 @@ export default function Dashboard() {
   const { user } = useAuth();
   const owner = user?.role === "owner";
   const toast = useToast();
-  const { data, error, reload, setData } = useApi<Dash>("/api/dashboard");
+  const [hide, setHide] = useState(() => localStorage.getItem("hide_reminded") === "1");
+  const { data, error, reload, setData } = useApi<Dash>(`/api/dashboard${hide ? "?hide_reminded=true" : ""}`);
+  const [round, setRound] = useState(false);
   // members paying UPI from their own phone: only fetched when the server says something waits
   const { data: pending, reload: reloadPending } = useApi<Payment[]>(data?.pending_payments ? "/api/payments?status=pending&limit=50" : null);
   const [adding, setAdding] = useState<true | number | false>(false); // true = new QR, number = a waiting form
@@ -62,7 +63,7 @@ export default function Dashboard() {
     if (!data) return;
     setMoreBusy(true);
     try {
-      const r = await api<{ items: Member[]; total: number }>(`/api/dashboard/renew-soon?offset=${data.renew_soon.length}&limit=20`);
+      const r = await api<{ items: RenewRow[]; total: number }>(`/api/dashboard/renew-soon?offset=${data.renew_soon.length}&limit=20${hide ? "&hide_reminded=true" : ""}`);
       setData((d) => d && { ...d, renew_soon: [...d.renew_soon, ...r.items.filter((x) => !d.renew_soon.some((y) => y.id === x.id))], renew_soon_total: r.total });
     } catch (e) { toast((e as Error).message); } finally { setMoreBusy(false); }
   }
@@ -154,17 +155,35 @@ export default function Dashboard() {
         </div>
       )}
 
+      {data.reminders_due > 0 && (
+        <Button size="lg" variant="dark" onClick={() => setRound(true)} className="w-full sm:max-w-[560px]">
+          Send today's reminders ({data.reminders_due})
+        </Button>
+      )}
+
       <Panel title="Renew soon" aside={`${data.renew_soon_total} ${data.renew_soon_total === 1 ? "person" : "people"}`} pad={false}>
-        {!data.renew_soon.length ? <Empty>Nobody is due right now.</Empty> : <>
+        <label className="flex min-h-[48px] cursor-pointer items-center gap-3 border-b border-[#eceeea] bg-[#fafbf9] px-4 text-sm sm:px-5">
+          <input type="checkbox" className="h-5 w-5" checked={hide}
+            onChange={(e) => { setHide(e.target.checked); localStorage.setItem("hide_reminded", e.target.checked ? "1" : "0"); }} />
+          Hide people reminded in the last 2 days
+        </label>
+        {!data.renew_soon.length ? <Empty>{hide ? "Everyone due was reminded in the last 2 days." : "Nobody is due right now."}</Empty> : <>
           {data.renew_soon.map((x) => (
             <div key={x.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[#eceeea] px-4 py-3 last:border-b-0 sm:px-5">
               <PlateDot status={x.status} size={12} />
               <Link to={`/members/${x.id}`} className="min-w-0 flex-1 text-ink hover:text-ink">
                 <span className="block truncate font-semibold">{x.name}</span>
                 <span className={`block text-sm ${x.status === "expired" ? "text-[#a51f30]" : "text-muted"}`}>{x.plan ? `${x.plan} · ` : ""}{statusText(x)}</span>
+                {(x.due_today || x.last_reminded_at) && (
+                  <span className={`block text-[13px] ${x.due_today ? "font-semibold text-[#14663b]" : "text-muted"}`}>
+                    {x.due_today ? "Reminder due today" : remindedText(x.last_reminded_at)}
+                  </span>
+                )}
               </Link>
               <span className="flex gap-2">
-                <RemindButton m={x} gym={data.gym_name} />
+                <WhatsAppButton prepared={x.remind} label="Remind"
+                  onOpened={() => setData((d) => d && { ...d, renew_soon: d.renew_soon.map((y) => y.id === x.id
+                    ? { ...y, due_today: false, last_reminded_at: new Date().toISOString() } : y) })} />
                 <Button size="sm" className="min-h-[44px]" onClick={() => setRenewing(x)}>Renew</Button>
               </span>
             </div>
@@ -248,6 +267,8 @@ export default function Dashboard() {
 
       {picking && <MemberPicker title="Renew a member" sub="Type 2 letters of the name, or the mobile, member ID or machine ID."
         minChars={2} hideLeft onClose={() => setPicking(false)} onPick={(x) => { setPicking(false); setRenewing(x); }} />}
+      {round && <ReminderRound query="kind=reminders" title="Today's reminders"
+        onClose={(changed) => { setRound(false); if (changed) reload(); }} />}
       {renewing && <RenewModal member={renewing} onClose={() => setRenewing(null)} onDone={renewed} />}
       {adding !== false && <AddMemberSheet requestId={adding === true ? undefined : adding}
         onClose={(changed) => { setAdding(false); if (changed) reload(); }} />}

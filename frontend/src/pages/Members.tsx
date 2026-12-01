@@ -62,8 +62,11 @@ export default function Members() {
   const icons = (m: Member) => (
     <span className="flex gap-1">
       <a href={`tel:${m.phone}`} aria-label={`Call ${m.name}`} className="inline-flex h-11 w-11 items-center justify-center rounded-md text-ink hover:bg-chalk"><Icon d={PHONE} /></a>
-      <a href={whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)} target="_blank" rel="noopener" aria-label={`WhatsApp ${m.name}`}
-        className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#14663b] hover:bg-chalk"><Icon d={CHAT} /></a>
+      {whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)
+        ? <a href={whatsappLink(m.phone, `Hi ${m.name.split(" ")[0]}, `)!} target="_blank" rel="noopener" aria-label={`WhatsApp ${m.name}`}
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#14663b] hover:bg-chalk"><Icon d={CHAT} /></a>
+        : <span role="img" aria-label="WhatsApp: mobile number looks wrong" title="Mobile number looks wrong"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-[#b7bdb9]"><Icon d={CHAT} /></span>}
     </span>
   );
 
