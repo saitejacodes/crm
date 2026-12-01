@@ -13,7 +13,7 @@
 | 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
 | 4. Renewals, receipts, money | Done, checker fixes in | `b20f7d2`, `85298e4`, `1c01249` |
 | 5. Simpler dashboard | Done, checker fixes in | `d7e9972`, `54118b9` |
-| 6. WhatsApp | Done, checker fixes in | `50072ea`, fixes commit |
+| 6. WhatsApp | Done, checker fixes in | `50072ea`, `7ffdc93` |
 | 7. Login | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
