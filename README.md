@@ -37,9 +37,9 @@ Full details, error codes and the go-live check: [docs/MACHINE.md](docs/MACHINE.
 
 The machine code follows the standard ADMS push protocol and is covered by tests, but it hasn't been tried on the gym's actual unit. Follow the 15-minute check in [docs/MACHINE.md](docs/MACHINE.md#go-live-day-the-15-minute-check).
 
-## Going live on Neon + Vercel
+## Going live on Supabase + Vercel
 
-The planned setup: Neon Postgres for the database, Vercel for the site and API, GitHub Actions for backups.
+The planned setup: Supabase Postgres (Mumbai) for the database, Vercel for the site and API, GitHub Actions for backups. The first month runs on free plans.
 Step by step, including the fingerprint machine and rolling back: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Running it on a server instead (about ₹700 a month)

@@ -89,11 +89,19 @@ WEAK = ("change-me", "dev-secret", "admin123", "password", "123456")
 
 
 def db_host(url: str) -> str:
-    """The database's host, with Neon's -pooler taken off so pooled and direct addresses compare equal."""
+    """Which database an address points at, so pooled and direct addresses compare equal.
+    Neon: the host without -pooler. Supabase: the project id (the pooler host is shared by every project;
+    the project is in the user name, postgres.<project>; the direct host is db.<project>.supabase.co)."""
     try:
-        return (urlsplit(url).hostname or "").replace("-pooler", "")
+        u = urlsplit(url if "://" in url else f"postgresql://x@{url}/x")
+        host, user = (u.hostname or "").lower(), (u.username or "").lower()
     except ValueError:
         return ""
+    if host.endswith(".pooler.supabase.com") and "." in user:
+        return user.split(".", 1)[1] + ".supabase"
+    if host.startswith("db.") and host.endswith(".supabase.co"):
+        return host[3:-len(".supabase.co")] + ".supabase"
+    return host.replace("-pooler", "")
 
 
 def weak_secret(secret: str) -> bool:
@@ -131,9 +139,13 @@ def production_problems(s: Settings = settings) -> list[str]:
         out.append("On Vercel, DATABASE_URL must be Neon's pooled address (with -pooler)")
     if s.on_vercel and not s.trusted_proxy_header:
         out.append("On Vercel, set TRUSTED_PROXY_HEADER=x-real-ip so sign-in limits see each visitor's own address")
-    if s.on_vercel and s.vercel_env != "production" and s.production_db_host and s.production_db_host.replace(
-            "-pooler", "") in (db_host(s.database_url), db_host(s.database_url_direct)):
-        out.append("This is a Preview deploy but DATABASE_URL is the production database. Use the Neon dev branch.")
+    if s.on_vercel and s.vercel_env != "production" and s.production_db_host and db_host(s.production_db_host) in (
+            db_host(s.database_url), db_host(s.database_url_direct)):
+        out.append("This is a Preview deploy but DATABASE_URL is the production database. Use the test database.")
+    if "pooler.supabase.com:6543" in s.database_url_direct:
+        out.append("DATABASE_URL_DIRECT must be Supabase's session pooler (port 5432); migrations can't run on port 6543")
+    if s.on_vercel and "supabase" in s.database_url and ":6543" not in s.database_url:
+        out.append("On Vercel, DATABASE_URL must be Supabase's transaction pooler (port 6543)")
     if s.db_pool not in ("auto", "null", "queue"):
         out.append("DB_POOL must be auto, null or queue")
     if "://" in s.public_machine_host or "/" in s.public_machine_host:

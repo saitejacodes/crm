@@ -135,7 +135,7 @@ def test_vercel_files_route_api_and_machine_to_the_function():
     cfg = json.loads((ROOT / "vercel.json").read_text())
     dest = {r["source"]: r["destination"] for r in cfg["rewrites"]}
     assert dest["/api/:path*"] == dest["/iclock/:path*"] == "/api/index"
-    assert cfg["regions"] == ["sin1"] and cfg["outputDirectory"] == "frontend/dist"
+    assert cfg["regions"] == ["bom1"] and cfg["outputDirectory"] == "frontend/dist"
     assert "backend/requirements.txt" in (ROOT / "requirements.txt").read_text()
     import importlib.util
     spec = importlib.util.spec_from_file_location("vercel_entry", ROOT / "api" / "index.py")
@@ -162,3 +162,21 @@ def test_vercel_sends_the_security_headers():
     assert every["Content-Security-Policy"] in (ROOT / "frontend" / "Caddyfile").read_text()  # same on the VPS
     api = next(x for x in cfg["headers"] if x["source"] == "/api/(.*)")["headers"]
     assert {"key": "Cache-Control", "value": "no-store"} in api
+
+
+SB_TX = "postgresql://postgres.abcdprod:pw@aws-0-ap-south-1.pooler.supabase.com:6543/postgres"
+SB_SESSION = "postgresql://postgres.abcdprod:pw@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
+
+
+def test_supabase_setup_passes_and_mistakes_are_refused():
+    sb = {**GOOD, "DATABASE_URL": SB_TX, "DATABASE_URL_DIRECT": SB_SESSION, "VERCEL": "1",
+          "TRUSTED_PROXY_HEADER": "x-real-ip", "VERCEL_ENV": "production", "PRODUCTION_DB_HOST": "db.abcdprod.supabase.co"}
+    assert production_problems(Settings(sb)) == []
+    assert any("port 5432" in p for p in production_problems(Settings({**sb, "DATABASE_URL_DIRECT": SB_TX})))
+    assert any("6543" in p for p in production_problems(Settings({**sb, "DATABASE_URL": SB_SESSION})))
+    # every Supabase project shares the pooler host: a Preview on another project is fine, on production refused
+    test_tx = SB_TX.replace("abcdprod", "efghtest")
+    preview = {**sb, "VERCEL_ENV": "preview"}
+    assert production_problems(Settings({**preview, "DATABASE_URL": test_tx,
+                                         "DATABASE_URL_DIRECT": SB_SESSION.replace("abcdprod", "efghtest")})) == []
+    assert any("Preview" in p for p in production_problems(Settings(preview)))

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Restore a backup into an EMPTY test database (a Neon branch), then print its counts and money total.
+# Restore a backup into an EMPTY test database (easiest: a Postgres 17 on the laptop), then print its counts and
+# money total.
 # Compare them with `python -m app.manage summary` on production. Do this once a month.
 #
-#   RESTORE_URL=postgresql://...(an empty Neon branch)  AGE_KEY_FILE=~/gym-backup-key.txt \
+#   RESTORE_URL=postgresql://localhost/restore_test  AGE_KEY_FILE=~/gym-backup-key.txt \
 #     scripts/restore_drill.sh gym-2026-12-01.sql.gz.age
 #
 # It refuses to touch production (DATABASE_URL / DATABASE_URL_DIRECT) or any database that already has tables.
@@ -15,8 +16,9 @@ target="${target/postgresql+psycopg2:/postgresql:}"
 
 host() { printf '%s' "$1" | sed -E 's#^[^@]*@##; s#[:/?].*##; s#-pooler##'; }
 dbname() { printf '%s' "$1" | sed -E 's#^[^@]*@[^/]*/##; s#\?.*##'; }
+user() { printf '%s' "$1" | sed -E 's#^[a-z0-9+]*://##; s#[:@].*##'; }   # Supabase: postgres.<project>
 for prod in "${DATABASE_URL:-}" "${DATABASE_URL_DIRECT:-}"; do
-  if [ -n "$prod" ] && [ "$(host "$prod")" = "$(host "$target")" ] && [ "$(dbname "$prod")" = "$(dbname "$target")" ]; then
+  if [ -n "$prod" ] && [ "$(user "$prod")@$(host "$prod")/$(dbname "$prod")" = "$(user "$target")@$(host "$target")/$(dbname "$target")" ]; then
     echo "RESTORE_URL is the production database. Stopped; nothing was changed." >&2
     exit 1
   fi

@@ -103,13 +103,13 @@ real machine. Going live needs your answers (below), then [GO_LIVE.md](GO_LIVE.m
 - If the machine sends names in GBK and one name in a batch is broken, the whole batch's names can come out wrong.
 - Vercel accepts requests up to 4.5 MB (enough for about 1,500 fingerprints in one Read users).
 - Vercel's free plan is for non-commercial use.
-- Neon's free compute runs out with the machine on (question 93).
+- Supabase's free plan keeps no backups of its own: the daily GitHub backup is the only copy until Supabase Pro.
 
 ### Monthly running cost
-- **Trial: ₹0.** Vercel Hobby, Neon free (before the machine is connected), GitHub Actions (backups and the hourly check fit in the free minutes), UptimeRobot free.
+- **Trial: ₹0.** Vercel Hobby, Supabase free (always on, so the machine can be connected), GitHub Actions (backups and the hourly check fit in the free minutes), UptimeRobot free. No domain in the free month.
 - **Domain:** about ₹800 a year, only for the Cloudflare option (question 88).
 - **After the trial**, one of:
-  - Vercel Pro (about $20 a month) plus Neon's paid plan, priced by use (see Neon's pricing page; with the machine on, the database is always awake).
+  - Vercel Pro (about $20 a month) plus Supabase Pro (see Supabase's pricing page).
   - A VPS with everything on it: about ₹700 a month all in.
 - Questions 92–93.
 
@@ -852,9 +852,14 @@ check-ins (93).
 
 Done: screenshots for the owner guide from the demo (95), in `docs/screens/`, made by `scripts/owner_guide_screens.mjs`.
 
+**Decided 1 Dec 2026:** Supabase, not Neon (87); the free month runs on free plans only, and Supabase's free
+database stays on with the machine connected, so Neon's hour limit no longer matters (93); the code lives in the
+private repository `saitejacodes/gymapp` (89: private; backups stay encrypted GitHub artifacts). See DEPLOY.md,
+"The free month".
+
 **Still open, they need real answers:** 1 (register), 2 (machine model), 3 (prices), 4 (address and phones),
-5 (Terms & Conditions), 9 (who else is on the machine), 81 (test member), 87 (Neon or Supabase), 88 (how the machine
-connects), 89 (backups and key), 92 (after the trial), 93 (Neon's free hours), 98 (real phones), 99 (day 15).
+5 (Terms & Conditions), 9 (who else is on the machine), 81 (test member), 88 (how the machine connects, after
+the photo of its menu), 89 (who keeps the backup key), 92 (after the trial), 98 (real phones), 99 (day 15).
 
 **Needed before go-live:**
 
