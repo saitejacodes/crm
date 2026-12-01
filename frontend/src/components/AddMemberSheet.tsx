@@ -1,19 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
-  api, ApiError, fmtDate, inr, IS_DEMO, joinUrl, todayISO, type Approved, type JoinRequest, type Member,
+  addDaysISO, api, ApiError, fmtDate, inr, IS_DEMO, joinUrl, todayISO, type Approved, type JoinRequest, type Member,
   type PublicJoin, type Quote,
 } from "../api";
 import { useAuth } from "../auth";
 import { TEXT } from "../joinText";
 import { Button, ErrorText, Field, Segmented, Spinner } from "../ui";
 import JoinForm, { joinBody, type JoinValues } from "./JoinForm";
-
-function addDays(iso: string, n: number) {
-  const [y, m, d] = iso.split("-").map(Number);
-  const x = new Date(y, m - 1, d + n);
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-}
 
 /** A short beep and a buzz when the visitor sends the form, so the owner looks up. */
 function ping() {
@@ -217,16 +211,17 @@ function ApproveStage({ jr, stale, onApproved, onRejected, onStale }:
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // prices and dates come from the server: a renewal stacks after their plan, a new member starts on `start`
   useEffect(() => {
-    api<Quote[]>(`/api/quotes${renew ? `?member_id=${renew}` : ""}`)
-      .then((q) => { setQuotes(q); setPlanId((p) => (q.some((x) => x.plan_id === p) ? p : q[0]?.plan_id ?? null)); })
+    let live = true;
+    api<Quote[]>(`/api/quotes?${renew ? `member_id=${renew}` : `start=${start}`}`)
+      .then((q) => { if (live) { setQuotes(q); setPlanId((p) => (q.some((x) => x.plan_id === p) ? p : q[0]?.plan_id ?? null)); } })
       .catch((e) => setErr(e.message));
-  }, [renew]);
+    return () => { live = false; };
+  }, [renew, start]);
 
   const q = quotes?.find((x) => x.plan_id === planId);
-  const running = renewing && renewing.end_date && renewing.end_date >= today && renewing.status !== "expired";
-  const from = renewing ? (running ? addDays(renewing.end_date!, 1) : today) : start;
-  const till = q ? addDays(from, q.duration_days - 1) : null;
+  const till = q?.end_date ?? null;
   const price = custom && amount !== "" ? Number(amount) : q?.price ?? 0;
   const first = (s: string | null) => (s ?? "").split(" ")[0];
 
@@ -309,7 +304,7 @@ function ApproveStage({ jr, stale, onApproved, onRejected, onStale }:
       <Segmented label="Paid by" value={method} onChange={setMethod} options={[{ value: "upi", label: "UPI" }, { value: "cash", label: "Cash" }]} />
       {method === "upi" && <Field label="Transaction ID (optional)"><input className="input tabular" value={utr} onChange={(e) => setUtr(e.target.value.replace(/[^A-Za-z0-9]/g, "").slice(0, 30))} /></Field>}
       {!renewing && <Field label="Start date" hint="Today, or the day they really started (up to a month back).">
-        <input className="input" type="date" value={start} min={addDays(today, -31)} max={today} onChange={(e) => setStart(e.target.value || today)} />
+        <input className="input" type="date" value={start} min={addDaysISO(today, -31)} max={today} onChange={(e) => setStart(e.target.value || today)} />
       </Field>}
       {isOwner && (
         <label className="flex min-h-[44px] items-center gap-3"><input type="checkbox" className="h-5 w-5" checked={custom} onChange={(e) => setCustom(e.target.checked)} />Custom price</label>

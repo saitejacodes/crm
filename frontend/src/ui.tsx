@@ -12,7 +12,7 @@ const VARIANTS: Record<Variant, string> = {
 };
 export function Button({ variant = "blue", size = "md", busy, className = "", children, ...rest }:
   ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "lg"; busy?: boolean }) {
-  const sz = size === "sm" ? "min-h-[34px] px-3 text-sm pointer-coarse:min-h-[42px]"
+  const sz = size === "sm" ? "min-h-[34px] px-3 text-sm pointer-coarse:min-h-[44px]"
     : size === "lg" ? "min-h-[50px] px-5 text-base w-full" : "min-h-[40px] px-4 text-[15px] pointer-coarse:min-h-[46px]";
   return (
     <button {...rest} disabled={rest.disabled || busy} aria-busy={busy || undefined}

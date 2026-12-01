@@ -10,10 +10,73 @@
 | 0. Audit | Done | `0c9e6d0`, `72bd023` |
 | 1. Foundations | Done | `1f655af` |
 | 2. Existing members + machine | Done, checker fixes in | `47e6257`, `b0dc7ae`, `d792852`, `ad67aca` |
-| 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, fixes commit |
-| 4. Renewals, receipts, money | Next | — |
+| 3. QR add member with approval | Done, checker fixes in | `24916f1`, `53bf8e2`, `1c24f87` |
+| 4. Renewals, receipts, money | Done (checker review next) | `b20f7d2` + screens |
+| 5. Simpler dashboard | Next | — |
 
 Working mode: a planner agent writes each prompt's brief from the plan, I build and test it, a checker agent reviews it against Rules 1–10. **Owner only**: staff, trainer and member-app items are listed under "Skipped (not owner)". Questions are collected at the end of this file.
+
+---
+
+## Prompt 4 report: renewals, receipts, money
+
+### What changed
+- **Plans run in calendar months.** Monthly from 15 Jan ends on 14 Feb. If the date doesn't exist in that month, it ends on the month's last day (31 Jan → 28 Feb, 31 Mar → 30 Apr). Short plans like a 15-day trial still count days.
+  - Migration 0006 switched only the 4 standard plans (name and length must both match) and logged each one. Existing periods keep their dates.
+  - The Plans page has Months (1, 2, 3, 6, 12) or Days.
+- **The server works out every date.** The renew and approve screens show "till 14 Feb" from the server, so a screen can never disagree with what gets saved.
+- **Renew:**
+  - Plan buttons show the price and the end date.
+  - If someone's plan already ended, the owner can pick "Start today" (default) or "Continue from 25 Nov". Continuing is refused if that plan would already be over. It's logged.
+  - After saving: "Vikram is paid till 24 Dec 2026 · Receipt R2612-00010" with "Open receipt".
+- **A different price always needs a reason** (at least 3 letters), at the desk and when approving a QR form. Fixed a bug: typing the full price while an offer was running gave the offer price anyway.
+- **"Recorded by mistake?"** (owner only, within 24 hours):
+  - It's on the member's payment list. It says what is removed and that they may lose fingerprint access, and needs a reason.
+  - The payment is never deleted. It's marked "Recorded by mistake", its period is cancelled, and the money stops counting.
+  - The receipt number is never reused. The transaction ID is freed (kept in the note and the log) so it can go on the right member.
+  - It's refused if a later renewal exists ("Undo the later renewal first (R…)"), and after 24 hours (use "Change paid-till date" instead).
+  - The machine is updated by the sync mode rules: add-only never removes anyone.
+- **Receipts:** each payment has a receipt page (gym name, address, phone, member and code, plan, period, price, discount or offer, how paid, UTR, date). "Print / Save as PDF" prints it cleanly. No member phone number on it. An undone payment shows "CANCELLED, recorded by mistake".
+- **Payments page:**
+  - Today / This week (starts Monday) / This month / Dates, and All / UPI / Cash.
+  - Owner: totals (Total, UPI, Cash, Discounts given) and "Cash in hand today".
+  - "Download for Excel" (a real .xlsx) and a CSV link.
+  - The UPI "to confirm" list only shows when a member's UPI payment is waiting (the member app is off, so normally never).
+- **Downloads:** columns are Receipt, Date, Time, Member code, Member, Plan, From, To, List price, Discount, Offer, Custom reason, Amount, Method, UTR, Source, Recorded by, Status.
+  - Members brought in from the register appear as ₹0 "Opening balance" rows, not counted.
+  - A total row is at the end.
+  - Text that starts with "=" can't run as a formula.
+- **Days are counted by when the money was confirmed**, the same as the dashboard.
+- **Each payment knows where it came from:** desk, QR form, or member app (older payments filled in from history).
+- Phone tap targets: small buttons and text boxes are now 44px tall on phones.
+
+### How it was tested
+- 154 backend tests pass on SQLite; on Postgres 153 pass and 1 is skipped. 27 new tests in `test_money.py`:
+  - month ends and leap years
+  - only standard plans converted
+  - quotes carry dates
+  - continue from old end
+  - reason needed
+  - full price beats an offer
+  - undo: reverses the period, frees the UTR, 24 hours, owner only, later renewal, machine by mode
+  - receipt
+  - filters and totals
+  - CSV and Excel (formulas defused)
+  - payment source
+  - offer use excludes undone payments
+  - migration backfill, and the downgrade refuses after an undo
+- Demo at 360px:
+  - Renewed lapsed Vikram with "Continue from 25 Nov" → till 24 Dec, receipt R2612-00010.
+  - Opened the receipt.
+  - Undid it with a reason → marked "Recorded by mistake", Vikram back to expired.
+  - Payments totals.
+  - Plans form.
+
+### Notes
+- The demo can't make the Excel file (it says "Use CSV"). The real app does.
+- The demo was reset (new version), so earlier demo changes are gone.
+- With months, renewals end 1–3 days differently from a 30-day paper register during the parallel run.
+- Someone who joins on the 31st moves to the 1st after their first month.
 
 ---
 
@@ -307,6 +370,12 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
   - A new QR cancels only that person's own unfilled QR. There are no staff-wide rules.
   - There are no limits on what staff may approve. Staff can approve; only the custom price is owner-only.
   - The "Send welcome on WhatsApp" button moves to Prompt 6.
+- Prompt 4:
+  - No "by staff" filter on screen; "Recorded by" is only in the downloads.
+  - Staff can't undo payments.
+  - The member-app UPI queue stays hidden unless something waits.
+  - Member-app plan wording is untouched.
+  - "Share receipt on WhatsApp" moves to Prompt 6. The dashboard "collected today" redesign is Prompt 5.
 
 ---
 
@@ -357,3 +426,16 @@ Working mode: a planner agent writes each prompt's brief from the plan, I build 
 26. **Backdated start:** up to 31 days back, but never if the plan would already be over by today. OK?
 27. **Rejected forms** hold a phone number and maybe a health note. How long should they be kept? (Default: kept, like the audit log. I suggest deleting them after 90 days.)
 28. **Visitor time:** 20 minutes from when they open the link (at most 40 minutes after the QR was made). Enough?
+
+### From Prompt 4 (money)
+29. **Month length:** if someone pays Monthly on 15 Jan, should it end on 14 Feb (calendar month, what I built) or after 30 days (13 Feb)? Someone joining on 31 Jan would end on 28 Feb. (Same as question 3.)
+30. **Undo window:** you can undo a payment entered by mistake within 24 hours. Is one day enough?
+31. **Wrong amount found later:** if you notice after a day that you wrote ₹1,000 but took ₹800, do you need to fix the amount too? (Default: no; dates can be fixed with "Change paid-till date".)
+32. **Late comers:** may you sometimes count a returning member's new plan from their old end date? (Default: allowed for the owner, refused if that plan would already be over.)
+33. **Receipt:** should it show the member's phone number? (Default: no.)
+34. **Printer:** do you have a small receipt printer at the desk, or will you share receipts as a PDF?
+35. **GST:** is the gym GST-registered? Should receipts show GST? (Default: no GST line.)
+36. **Desk cash:** do you pay any expenses out of the desk cash? ("Cash in hand today" only counts cash collected.)
+37. **Week:** does "This week" start on Monday?
+38. **Excel:** should the download also list the members brought in from the register (₹0, not counted)? (Default: yes.)
+39. **Extras:** do you want any of these? An expense / cash-out entry, money corrections after 24 hours, a small thermal-printer layout, an end-of-day cash count.

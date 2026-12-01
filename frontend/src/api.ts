@@ -11,20 +11,35 @@ export interface Member {
   joined_on: string; trainer_id: number | null; trainer_name: string | null; notes: string | null;
   is_active: boolean; device_enabled: boolean | null; device_pin: string | null; source: "desk" | "qr_join" | "import"; has_fingerprint: boolean; admission_done: boolean; status: MemberStatus; end_date: string | null; days_left: number | null; plan: string | null;
 }
-export interface Plan { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
+export interface Plan { id: number; name: string; duration_days: number; duration_months: number | null; price: number; description: string | null; is_active: boolean }
+/** "1 month", "3 months", "15 days": month plans run 15 Jan to 14 Feb. */
+export const planLength = (p: { duration_days: number; duration_months?: number | null }) =>
+  p.duration_months ? `${p.duration_months} month${p.duration_months > 1 ? "s" : ""}` : `${p.duration_days} days`;
 export interface Membership { id: number; plan_id: number; plan_name: string; start_date: string | null; end_date: string | null; amount: number; list_price: number | null; discount: number; discount_note: string | null; status: string; created_at: string | null }
 export interface Payment {
   id: number; member_id: number; member_name: string; member_code: string; amount: number; method: string;
-  utr: string | null; status: "pending" | "verified" | "rejected"; note: string | null; receipt_no: string | null;
+  utr: string | null; status: "pending" | "verified" | "rejected" | "void"; note: string | null; receipt_no: string | null;
   plan_name: string | null; list_price: number | null; discount: number; discount_note: string | null;
-  created_at: string | null; verified_at: string | null;
+  created_at: string | null; verified_at: string | null; source: "desk" | "join" | "member_upi";
+  period_start: string | null; period_end: string | null; can_void: boolean; void_reason: string | null; voided_at: string | null;
+}
+export interface PaymentSummary { total: number; upi: number; cash: number; discounts: number; count: number; cash_today: number }
+export interface Receipt {
+  receipt_no: string; status: Payment["status"]; gym_name: string; gym_address: string | null; gym_phone: string | null;
+  member_name: string; member_code: string; plan_name: string | null; period_start: string | null; period_end: string | null;
+  list_price: number | null; discount: number; offer_name: string | null; custom_reason: string | null; amount: number;
+  method: string; utr: string | null; paid_at: string | null; void_reason: string | null;
 }
 export interface Offer {
   id: number; name: string; kind: "percent" | "flat"; value: number; starts_on: string; ends_on: string;
   plan_ids: number[]; code: string | null; new_members_only: boolean; is_active: boolean;
   state: "running" | "upcoming" | "ended" | "paused"; times_used: number;
 }
-export interface Quote { plan_id: number; plan_name: string; duration_days: number; list_price: number; discount: number; price: number; offer_name: string | null }
+/** A plan's price today and the dates it would run, both worked out on the server. */
+export interface Quote {
+  plan_id: number; plan_name: string; duration_days: number; duration_months: number | null; list_price: number; discount: number;
+  price: number; offer_name: string | null; start_date: string | null; end_date: string | null;
+}
 export interface Device {
   id: number; serial: string; name: string; is_active: boolean; last_seen: string | null; online: boolean; pending_commands: number;
   users_on_machine: number; with_fingerprint: number; linked: number; unlinked: number;
@@ -52,7 +67,7 @@ export interface Admission {
   joined_on: string; terms_accepted_at: string | null; signed_name: string | null; emergency_contact: string | null;
   health_note: string | null;
 }
-export interface PublicPlan { id: number; name: string; duration_days: number; price: number; offer_price: number | null; offer_name: string | null }
+export interface PublicPlan { id: number; name: string; duration_days: number; duration_months: number | null; price: number; offer_price: number | null; offer_name: string | null }
 export interface PublicJoin {
   gym_name: string; logo: string; timings: string; plans: PublicPlan[]; terms: { version: number; text: string };
   state: "open" | "submitted"; expires_at: string; seconds_left: number;
@@ -159,11 +174,18 @@ export const inr = (n: number) => "₹" + n.toLocaleString("en-IN");
 /** Everything is shown in gym time, even on a phone set to another time zone.
  *  The API sends moments as UTC with an offset, and plain dates (plan start/end) as YYYY-MM-DD. */
 export const GYM_TZ = "Asia/Kolkata";
-export const fmtDate = (d: string | null | undefined) =>
+/** "14 Feb 2027"; `short` leaves the year off ("14 Feb"). */
+export const fmtDate = (d: string | null | undefined, short = false) =>
   !d ? "—" : d.length === 10
     // a plain calendar date: no time zone to convert
-    ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" })
-    : new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: GYM_TZ });
+    ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: short ? undefined : "numeric", timeZone: "UTC" })
+    : new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: short ? undefined : "numeric", timeZone: GYM_TZ });
+/** A calendar date moved by whole days (only for labels; period dates come from the server). */
+export const addDaysISO = (d: string, n: number) => {
+  const x = new Date(d + "T00:00:00Z");
+  x.setUTCDate(x.getUTCDate() + n);
+  return x.toISOString().slice(0, 10);
+};
 export const fmtTime = (d: string) => new Date(d).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", timeZone: GYM_TZ });
 /** Today's date at the gym, YYYY-MM-DD. */
 export const todayISO = () => new Intl.DateTimeFormat("en-CA", { timeZone: GYM_TZ }).format(new Date());

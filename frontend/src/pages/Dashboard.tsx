@@ -114,8 +114,9 @@ export default function Dashboard() {
       </div>
 
       <div className="grid items-start gap-6 lg:grid-cols-2">
-        <Panel title="Payments to confirm" aside={pending?.length ? `${pending.length} waiting` : undefined} pad={false}>
-          {!pending?.length ? <Empty>Nothing to confirm. When a member pays by UPI from their phone, it shows up here.</Empty> : <>
+        {/* members paying UPI from their own phone: the card only shows when something waits */}
+        {!!pending?.length && <Panel title="Payments to confirm" aside={`${pending.length} waiting`} pad={false}>
+          <>
             <p className="border-b border-[#eceeea] bg-[#fafbf9] px-5 py-2.5 text-[13px] text-muted">Open the bank app, find the UTR number, then tap Confirm.</p>
             {pending.map((p) => (
               <div key={p.id} className="border-b border-[#eceeea] px-5 py-4 last:border-b-0">
@@ -131,8 +132,8 @@ export default function Dashboard() {
                 </div>
               </div>
             ))}
-          </>}
-        </Panel>
+          </>
+        </Panel>}
 
         <Panel title="Renewals due" aside="Ending soon and lapsed" pad={false}>
           {!due.length ? <Empty>Nobody is due right now.</Empty> : due.map((m) => (

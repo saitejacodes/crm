@@ -14,9 +14,10 @@ interface JR { id: number; token: string; by: number; created_ms: number; expire
   opened_ms?: number | null; edit_key?: string | null; edits?: number }
 interface M { id: number; user_id: number; code: string; gender: string | null; dob: string | null; address: string | null; emergency_contact: string | null; joined_on: string; trainer_id: number | null; notes: string | null; device_enabled: boolean | null; fp: boolean; adm?: Adm;
   pin: string | null; source: "desk" | "qr_join" | "import" }
-interface P { id: number; name: string; duration_days: number; price: number; description: string | null; is_active: boolean }
+interface P { id: number; name: string; duration_days: number; duration_months?: number | null; price: number; description: string | null; is_active: boolean }
 interface MS { id: number; member_id: number; plan_id: number; start_date: string | null; end_date: string | null; amount: number; list_price: number; discount: number; offer_id: number | null; discount_note: string | null; status: string; created_at: string; source?: "app" | "import" | "adjustment" }
-interface PAY { id: number; member_id: number; membership_id: number; amount: number; method: string; utr: string | null; status: string; note: string | null; receipt_no: string | null; created_at: string; verified_at: string | null }
+interface PAY { id: number; member_id: number; membership_id: number; amount: number; method: string; utr: string | null; status: string; note: string | null; receipt_no: string | null; created_at: string; verified_at: string | null;
+  source?: "desk" | "join" | "member_upi"; verified_by?: number | null; voided_at?: string | null; void_reason?: string | null }
 interface A { id: number; member_id: number; day: string; check_in_at: string; method: string }
 interface O { id: number; name: string; kind: "percent" | "flat"; value: number; starts_on: string; ends_on: string; plan_ids: number[]; code: string | null; new_members_only: boolean; is_active: boolean }
 interface PU { id: number; pin: string; member_id: number | null; punched_at: string; result: string }
@@ -24,14 +25,14 @@ interface PU { id: number; pin: string; member_id: number | null; punched_at: st
 interface DU { id: number; pin: string; name: string; privilege: number; fp: boolean; member_id: number | null; ignored: boolean }
 type Mode = "off" | "add_only" | "full";
 interface DB {
-  v: number; seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
+  v: number; seq: number; receipt_seq: number; users: U[]; members: M[]; plans: P[]; ms: MS[]; pays: PAY[]; att: A[]; offers: O[];
   workouts: Record<number, { workout: string; diet: string; trainer_id: number | null; updated_at: string }>;
   device: { serial: string; name: string; added: boolean } | null; punches: PU[]; du: DU[]; sync_mode: Mode;
   jr: JR[]; terms: { version: number; text: string };
   gym: { gym_name: string; upi_id: string; upi_payee_name: string; phone: string; address: string; timings: string; expiry_alert_days: number };
 }
 
-const KEY = "sv_gym_demo_db_v4";  // v4: times carry the +05:30 offset
+const KEY = "sv_gym_demo_db_v5";  // v5: month plans, gap-free receipts, payments can be undone
 const pad = (n: number) => String(n).padStart(2, "0");
 const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 /** Gym wall-clock (IST) for a moment, read with the UTC getters. */
@@ -51,7 +52,7 @@ const fail = (status: number, msg: string): never => { throw new ApiError(status
 function seed(): DB {
   const t = today();
   const db: DB = {
-    v: 3, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [], du: [], sync_mode: "off",
+    v: 4, receipt_seq: 0, seq: 100, users: [], members: [], plans: [], ms: [], pays: [], att: [], offers: [], workouts: {}, punches: [], du: [], sync_mode: "off",
     jr: [], terms: { version: 1, text: TERMS.join("\n") },
     device: { serial: "CQZ7232460123", name: "Entrance", added: true },
     gym: { gym_name: "SV Fitness Gym", upi_id: "svfitness@okaxis", upi_payee_name: "SV Fitness Gym", phone: "9666645114", address: "Shivaji Marg, Vinayaka Hills, Vignanapuri Teachers Colony, B.N Reddy Nagar, Hyderabad 500112", timings: "Mon to Sat 5 AM to 9 PM, Sun 6 AM to 10 AM", expiry_alert_days: 7 },
@@ -62,8 +63,8 @@ function seed(): DB {
   user("Meena", "9111111111", "staff", "pass123");
   const arjun = user("Arjun Rao", "9222222222", "trainer", "pass123");
   const kavya = user("Kavya Nair", "9333333333", "trainer", "pass123");
-  [["Monthly", 30, 1000], ["Quarterly", 90, 2700], ["Half-yearly", 180, 5000], ["Yearly", 365, 9000]].forEach(([n, d, p]) =>
-    db.plans.push({ id: id(), name: n as string, duration_days: d as number, price: p as number, description: null, is_active: true }));
+  [["Monthly", 30, 1, 1000], ["Quarterly", 90, 3, 2700], ["Half-yearly", 180, 6, 5000], ["Yearly", 365, 12, 9000]].forEach(([n, d, mo, p]) =>
+    db.plans.push({ id: id(), name: n as string, duration_days: d as number, duration_months: mo as number, price: p as number, description: null, is_active: true }));
   const plan = (n: string) => db.plans.find((p) => p.name === n)!;
   const people: [string, string, string | null, U | null, number, boolean][] = [
     ["Ravi Kumar", "9876543210", "Quarterly", arjun, 0, true], ["Priya Sharma", "9845012345", "Monthly", kavya, -27, true],
@@ -81,10 +82,10 @@ function seed(): DB {
     db.members.push(m);
     if (pn) {
       const p = plan(pn), start = addDays(t, shift);
-      const ms: MS = { id: id(), member_id: m.id, plan_id: p.id, start_date: start, end_date: addDays(start, p.duration_days - 1), amount: p.price, list_price: p.price, discount: 0, offer_id: null, discount_note: null, status: "active", created_at: stamp(start, 8, 30) };
+      const ms: MS = { id: id(), member_id: m.id, plan_id: p.id, start_date: start, end_date: planEnd(p, start), amount: p.price, list_price: p.price, discount: 0, offer_id: null, discount_note: null, status: "active", created_at: stamp(start, 8, 30) };
       db.ms.push(ms);
       const payId = id(); r++;
-      db.pays.push({ id: payId, member_id: m.id, membership_id: ms.id, amount: p.price, method: r % 2 ? "upi" : "cash", utr: r % 2 ? `43${String(1000000000 + r * 7919)}` : null, status: "verified", note: null, receipt_no: `R${start.slice(2, 4)}${start.slice(5, 7)}-${String(payId).padStart(5, "0")}`, created_at: stamp(start, 8, 30), verified_at: stamp(start, 8, 31) });
+      db.pays.push({ id: payId, member_id: m.id, membership_id: ms.id, amount: p.price, method: r % 2 ? "upi" : "cash", utr: r % 2 ? `43${String(1000000000 + r * 7919)}` : null, status: "verified", note: null, receipt_no: `R${start.slice(2, 4)}${start.slice(5, 7)}-${String(++db.receipt_seq).padStart(5, "0")}`, created_at: stamp(start, 8, 30), verified_at: stamp(start, 8, 31), source: "desk", verified_by: 1 });
     }
   }
   const mem = (name: string) => db.members.find((m) => db.users.find((u) => u.id === m.user_id)!.name === name)!;
@@ -115,15 +116,6 @@ function seed(): DB {
   db.offers.push({ id: id(), name: "Diwali Offer", kind: "percent", value: 20, starts_on: addDays(t, -3), ends_on: addDays(t, 4), plan_ids: [plan("Quarterly").id, plan("Half-yearly").id, plan("Yearly").id], code: null, new_members_only: false, is_active: true });
   db.offers.push({ id: id(), name: "Gym Anniversary", kind: "flat", value: 500, starts_on: addDays(t, -1), ends_on: addDays(t, 6), plan_ids: [], code: "SV5YRS", new_members_only: false, is_active: true });
   db.offers.push({ id: id(), name: "New Year Offer", kind: "percent", value: 25, starts_on: `${t.slice(0, 4)}-12-28`, ends_on: `${Number(t.slice(0, 4)) + 1}-01-10`, plan_ids: [], code: null, new_members_only: false, is_active: true });
-  // two UPI payments waiting
-  const pend = (m: M, pn: string, utr: string, mins: number) => {
-    const p = plan(pn), q = quote(db, p, m, null);
-    const ms: MS = { id: id(), member_id: m.id, plan_id: p.id, start_date: null, end_date: null, amount: q.price, list_price: p.price, discount: q.discount, offer_id: q.offer_id, discount_note: q.offer_name, status: "pending", created_at: nowStamp() };
-    db.ms.push(ms);
-    db.pays.push({ id: id(), member_id: m.id, membership_id: ms.id, amount: q.price, method: "upi", utr, status: "pending", note: null, receipt_no: null, created_at: atStamp(Date.now() - mins * 60000), verified_at: null });
-  };
-  pend(mem("Deepika Iyer"), "Monthly", "431298765012", 40);
-  pend(vik, "Quarterly", "431277001245", 95);
   // someone filled the QR form a few minutes ago and is waiting at the desk
   db.jr.push({ id: id(), token: "seed-waiting", by: 1, created_ms: Date.now() - 6 * 60000, expires_ms: Date.now() + 14 * 60000, status: "submitted",
     f: { name: "Sneha Patel", phone: "9440123456", gender: "female", dob: "2001-07-21", guardian_name: "Ramesh Patel", address: "Vinayaka Hills, Almasguda",
@@ -135,7 +127,7 @@ function seed(): DB {
 
 let db: DB = load();
 function load(): DB {
-  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 3) return d; } } catch { /* storage blocked */ }
+  try { const raw = localStorage.getItem(KEY); if (raw) { const d = JSON.parse(raw) as DB; if (d.v === 4) return d; } } catch { /* storage blocked */ }
   return seed();
 }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(db)); } catch { /* in-memory only */ } }
@@ -177,7 +169,51 @@ const userOut = (u: U) => ({ id: u.id, name: u.name, phone: u.phone, email: u.em
 const msOut = (x: MS) => ({ ...x, plan_name: planOf(x.plan_id).name });
 function payOut(p: PAY) {
   const m = memberById(p.member_id), ms = db.ms.find((x) => x.id === p.membership_id);
-  return { ...p, member_name: userOf(m).name, member_code: m.code, plan_name: ms ? planOf(ms.plan_id).name : null, list_price: ms?.list_price ?? null, discount: ms?.discount ?? 0, discount_note: ms?.discount_note ?? null };
+  return { ...p, member_name: userOf(m).name, member_code: m.code, plan_name: ms ? planOf(ms.plan_id).name : null, list_price: ms?.list_price ?? null,
+    discount: ms?.discount ?? 0, discount_note: ms?.discount_note ?? null, source: p.source ?? "desk", period_start: ms?.start_date ?? null,
+    period_end: ms?.end_date ?? null, can_void: voidBlocker(p) === null, void_reason: p.void_reason ?? null, voided_at: p.voided_at ?? null };
+}
+/* ---- plan length and undo (mirrors services.plan_end / period_start / void_blocker) ---- */
+function planEnd(p: P, start: string) {
+  if (!p.duration_months) return addDays(start, p.duration_days - 1);
+  const [y, m, d] = start.split("-").map(Number);
+  const t = m - 1 + p.duration_months, ty = y + Math.floor(t / 12), tm = t % 12;
+  const last = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
+  return d <= last ? addDays(`${ty}-${pad(tm + 1)}-${pad(d)}`, -1) : `${ty}-${pad(tm + 1)}-${pad(last)}`;
+}
+function periodStart(p: P, end: string) {
+  if (!p.duration_months) return addDays(end, -(p.duration_days - 1));
+  const [y, m, d] = addDays(end, 1).split("-").map(Number);
+  const t = m - 1 - p.duration_months, ty = y + Math.floor(t / 12), tm = ((t % 12) + 12) % 12;
+  const guess = `${ty}-${pad(tm + 1)}-${pad(Math.min(d, new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate()))}`;
+  for (const off of [0, 1, -1, 2, 3]) if (planEnd(p, addDays(guess, off)) === end) return addDays(guess, off);
+  return guess;
+}
+function voidBlocker(p: PAY): string | null {
+  if (p.status !== "verified") return "Only a confirmed payment can be undone.";
+  if (!p.verified_at || Date.now() - Date.parse(p.verified_at) > 86400000) return 'A payment can only be undone within 24 hours. To fix dates, use "Change paid-till date".';
+  const ms = db.ms.find((x) => x.id === p.membership_id);
+  if (ms && ms.status === "active" && ms.start_date) {
+    const later = db.ms.filter((x) => x.member_id === p.member_id && x.status === "active" && x.id !== ms.id && x.start_date! > ms.start_date!)
+      .sort((a, b) => a.start_date!.localeCompare(b.start_date!))[0];
+    if (later) { const r = db.pays.find((x) => x.membership_id === later.id)?.receipt_no; return `Undo the later renewal first${r ? ` (${r})` : ""}.`; }
+  }
+  return null;
+}
+/** When a new period would run (mirrors services.next_period). */
+function nextPeriod(memberId: number | null, p: P, from?: string | null, fromOld = false): [string, string] {
+  const t = today();
+  const latest = memberId ? db.ms.filter((x) => x.member_id === memberId && x.status === "active").map((x) => x.end_date!).sort().pop() : undefined;
+  if (fromOld) {
+    if (!latest) fail(400, "They have no earlier plan to continue from.");
+    if (latest! >= t) fail(400, "Their plan is still running, so the new one already starts after it.");
+    const s = addDays(latest!, 1);
+    if (planEnd(p, s) < t) fail(400, "That period is already over. Start from today instead.");
+    return [s, planEnd(p, s)];
+  }
+  let s = from || t;
+  if (latest && latest >= s) s = addDays(latest, 1);
+  return [s, planEnd(p, s)];
 }
 const attOut = (a: A) => { const m = memberById(a.member_id); return { ...a, member_name: userOf(m).name, member_code: m.code }; };
 
@@ -203,17 +239,15 @@ function quote(d: DB, p: P, m: M | null, code: string | null): Q {
   }
   return best && best.d > 0 ? { price: p.price - best.d, discount: best.d, offer_id: best.o.id, offer_name: best.o.name } : { price: p.price, discount: 0, offer_id: null, offer_name: null };
 }
-function activate(ms: MS, from?: string | null) {
-  const latest = msOf(memberById(ms.member_id)).filter((x) => x.status === "active").map((x) => x.end_date!).sort().pop();
-  let start = from || today();
-  if (latest && latest >= start) start = addDays(latest, 1);
-  ms.start_date = start; ms.end_date = addDays(start, planOf(ms.plan_id).duration_days - 1); ms.status = "active";
+function activate(ms: MS, from?: string | null, fromOld = false) {
+  [ms.start_date, ms.end_date] = nextPeriod(ms.member_id, planOf(ms.plan_id), from, fromOld);
+  ms.status = "active";
 }
-function verify(p: PAY, from?: string | null) {
-  p.status = "verified"; p.verified_at = nowStamp();
-  p.receipt_no = `R${today().slice(2, 4)}${today().slice(5, 7)}-${String(p.id).padStart(5, "0")}`;  // from the payment id, like the server
+function verify(p: PAY, from?: string | null, by?: number, fromOld = false) {
   const ms = db.ms.find((x) => x.id === p.membership_id);
-  if (ms) activate(ms, from);
+  if (ms) activate(ms, from, fromOld);
+  p.status = "verified"; p.verified_at = nowStamp(); p.verified_by = by ?? null;
+  p.receipt_no = `R${today().slice(2, 4)}${today().slice(5, 7)}-${String(++db.receipt_seq).padStart(5, "0")}`;  // gap-free, like the server
   syncDevice(memberById(p.member_id));
 }
 const nextPin = () => String(Math.max(0, ...db.members.map((x) => Number(x.pin) || 0), ...db.du.map((x) => Number(x.pin) || 0)) + 1);
@@ -235,23 +269,25 @@ function newMembership(m: M, p: P, q: Q, statusVal: string): MS {
   db.ms.push(ms);
   return ms;
 }
-function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | null; code?: string | null; amount?: number; discount_reason?: string | null }, by: U, from?: string | null) {
+function deskPayment(m: M, b: { plan_id: number; method: string; utr?: string | null; code?: string | null; amount?: number; discount_reason?: string | null; from_old_end?: boolean }, by: U, from?: string | null, source: PAY["source"] = "desk") {
   const p = db.plans.find((x) => x.id === Number(b.plan_id)) ?? fail(404, "Plan not found");
+  if (b.from_old_end && by.role !== "owner") fail(403, "Only the owner can count a plan from the old end date.");
   if (db.pays.some((x) => x.member_id === m.id && x.status === "pending"))
     fail(409, `${userOf(m).name} has a UPI payment waiting. Confirm or reject it under Payments first.`);
   const utr = b.method === "upi" && b.utr ? String(b.utr).replace(/\s/g, "").toUpperCase() : null;
   const used = utr ? db.pays.find((x) => x.utr === utr) : undefined;
   if (used) fail(409, utrUsed(used));
   let q: Q = quote(db, p, m, b.code ?? null);
-  if (b.amount !== undefined && b.amount !== null && b.amount !== p.price) {
+  if (b.amount !== undefined && b.amount !== null) {  // a typed price always wins, even the full price
     if (by.role !== "owner") fail(403, "Only the owner can give a custom discount. Use an offer instead.");
+    if (String(b.discount_reason ?? "").trim().length < 3) fail(422, "write why you are giving a different price (at least 3 letters)");
     if (b.amount > p.price) fail(400, "Amount can't be more than the plan price");
-    q = { price: b.amount, discount: p.price - b.amount, offer_id: null, offer_name: b.discount_reason || "Owner discount" };
+    q = { price: b.amount, discount: p.price - b.amount, offer_id: null, offer_name: p.price - b.amount ? String(b.discount_reason).trim() : null };
   }
   const ms = newMembership(m, p, q, "pending");
-  const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null };
+  const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: q.price, method: b.method, utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null, source };
   db.pays.push(pay);
-  verify(pay, from);
+  verify(pay, from, by.id, !!b.from_old_end);
   return pay;
 }
 const fmtD = (d: string) => new Date(d.slice(0, 10) + "T00:00:00").toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
@@ -344,17 +380,22 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
   if (a === "plans") {
     if (M_ === "GET") return db.plans.filter((p) => (q.get("include_inactive") === "true" && u.role !== "member") || p.is_active);
     need(u, "owner");
-    const data = { name: String(b.name), duration_days: Number(b.duration_days), price: Number(b.price), description: (b.description as string) || null, is_active: b.is_active !== false };
-    if (data.duration_days <= 0) fail(422, "duration days: must be more than 0");
+    const mo = b.duration_months ? Number(b.duration_months) : null;
+    const data = { name: String(b.name), duration_months: mo, duration_days: mo ? 365 * Math.floor(mo / 12) + 30 * (mo % 12) : Number(b.duration_days),
+      price: Number(b.price), description: (b.description as string) || null, is_active: b.is_active !== false };
+    if (!(data.duration_days > 0)) fail(422, "set the plan length in months or days");
     if (!b1) { const p = { id: nid(), ...data }; db.plans.push(p); return p; }
     const p = db.plans.find((x) => x.id === Number(b1)) ?? fail(404, "Plan not found"); Object.assign(p, data); return p;
   }
 
   if (a === "quotes") {
     const m = u.role === "member" ? db.members.find((x) => x.user_id === u.id)! : q.get("member_id") ? memberById(Number(q.get("member_id"))) : null;
+    const start = u.role === "member" ? null : q.get("start"), fromOld = u.role !== "member" && q.get("from_old_end") === "true";
     return db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
       let r; try { r = quote(db, p, m, q.get("code")); } catch { r = quote(db, p, m, null); }
-      return { plan_id: p.id, plan_name: p.name, duration_days: p.duration_days, list_price: p.price, discount: r.discount, price: r.price, offer_name: r.offer_name };
+      let se: [string | null, string | null]; try { se = nextPeriod(m?.id ?? null, p, start, fromOld); } catch { se = [null, null]; }
+      return { plan_id: p.id, plan_name: p.name, duration_days: p.duration_days, duration_months: p.duration_months ?? null, start_date: se[0], end_date: se[1],
+        list_price: p.price, discount: r.discount, price: r.price, offer_name: r.offer_name };
     });
   }
 
@@ -422,16 +463,62 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
 
   if (a === "payments") {
     need(u, ...STAFF);
+    // payments in a range: statuses (comma list), method, and the gym day the money counts on
+    const paidDay = (p: PAY) => (p.verified_at ?? p.created_at).slice(0, 10);
+    const pick = (st: string | null) => {
+      const sts = (st ?? "").split(",").filter(Boolean), s0 = q.get("start"), e0 = q.get("end"), meth = q.get("method");
+      return db.pays.filter((p) => (!sts.length || sts.includes(p.status)) && (!meth || p.method === meth) && (!s0 || paidDay(p) >= s0) && (!e0 || paidDay(p) <= e0))
+        .sort((x, y) => (y.verified_at ?? y.created_at).localeCompare(x.verified_at ?? x.created_at) || y.id - x.id);
+    };
+    if (b1 === "export.xlsx") fail(501, "The Excel file isn't in the demo. Use CSV.");
     if (b1 === "export.csv") {
       need(u, "owner");
-      const rows = db.pays.filter((p) => p.status === "verified").map(payOut);
-      return ["Receipt,Date,Member code,Member,Plan,Plan price,Discount,Offer,Amount paid,Method,UTR"].concat(rows.map((o) =>
-        [o.receipt_no, (o.verified_at ?? "").slice(0, 10), o.member_code, o.member_name, o.plan_name, o.list_price, o.discount, o.discount_note ?? "", o.amount, o.method, o.utr ?? ""].join(","))).join("\n");
+      const cell = (v: unknown) => { const x = v === null || v === undefined ? "" : String(v); const y = /^[=+\-@\t\r]/.test(x) ? "'" + x : x; return /[",\n]/.test(y) ? `"${y.replace(/"/g, '""')}"` : y; };
+      const dmy = (d: string | null | undefined) => (d ? `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}` : "");
+      let total = 0;
+      const rows = pick(q.get("status") ?? "verified,void").map((p) => {
+        const o = payOut(p), ms = db.ms.find((x) => x.id === p.membership_id), when = p.verified_at ?? p.created_at;
+        const custom = !!ms && ms.discount > 0 && !ms.offer_id;
+        if (p.status === "verified") total += p.amount;
+        return [o.receipt_no, dmy(when), when.slice(11, 16), o.member_code, o.member_name, o.plan_name, dmy(ms?.start_date), dmy(ms?.end_date), o.list_price ?? o.amount,
+          o.discount, custom ? "" : o.discount_note, custom ? o.discount_note : "", o.amount, p.method.toUpperCase(), o.utr,
+          { desk: "Desk", join: "QR form", member_upi: "Member app" }[o.source], db.users.find((x) => x.id === p.verified_by)?.name,
+          { verified: "Paid", void: "Recorded by mistake", pending: "Waiting", rejected: "Not received" }[p.status] ?? p.status].map(cell).join(",");
+      });
+      return ["Receipt,Date,Time,Member code,Member,Plan,From,To,List price,Discount,Offer,Custom reason,Amount,Method,UTR,Source,Recorded by,Status"]
+        .concat(rows, [`Total,,,,,,,,,,,,${total},,,,,`]).join("\n");
     }
-    if (!b1) return db.pays.filter((p) => !q.get("status") || p.status === q.get("status")).sort((x, y) => y.id - x.id).map(payOut);
+    if (b1 === "summary") {
+      need(u, "owner");
+      const rows = pick("verified"), t = today();
+      const sumOf = (xs: PAY[]) => xs.reduce((a, p) => a + p.amount, 0);
+      return { total: sumOf(rows), upi: sumOf(rows.filter((p) => p.method === "upi")), cash: sumOf(rows.filter((p) => p.method === "cash")),
+        discounts: rows.reduce((a, p) => a + (db.ms.find((x) => x.id === p.membership_id)?.discount ?? 0), 0), count: rows.length,
+        cash_today: sumOf(db.pays.filter((p) => p.status === "verified" && p.method === "cash" && (p.verified_at ?? "").slice(0, 10) === t)) };
+    }
+    if (b1 === "receipt" && b2) {
+      const p = db.pays.find((x) => x.receipt_no === decodeURIComponent(b2)) ?? fail(404, "Receipt not found");
+      const m = memberById(p.member_id), ms = db.ms.find((x) => x.id === p.membership_id), custom = !!ms && ms.discount > 0 && !ms.offer_id;
+      return { receipt_no: p.receipt_no, status: p.status, gym_name: db.gym.gym_name, gym_address: db.gym.address || null, gym_phone: db.gym.phone || null,
+        member_name: userOf(m).name, member_code: m.code, plan_name: ms ? planOf(ms.plan_id).name : null, period_start: ms?.start_date ?? null,
+        period_end: ms?.end_date ?? null, list_price: ms?.list_price ?? null, discount: ms?.discount ?? 0, offer_name: custom || !ms ? null : ms.discount_note,
+        custom_reason: custom ? ms!.discount_note : null, amount: p.amount, method: p.method, utr: p.utr, paid_at: p.verified_at, void_reason: p.void_reason ?? null };
+    }
+    if (!b1) return pick(q.get("status")).slice(0, Number(q.get("limit") ?? 300)).map(payOut);
     const p = db.pays.find((x) => x.id === Number(b1)) ?? fail(404, "Payment not found");
+    if (b2 === "void") {
+      need(u, "owner");
+      const why = String(b.reason ?? "").trim(); if (why.length < 3) fail(422, "reason: write a few words");
+      const blocked = voidBlocker(p); if (blocked) fail(409, blocked);
+      const ms = db.ms.find((x) => x.id === p.membership_id);
+      const utr = p.utr;
+      Object.assign(p, { status: "void", voided_at: nowStamp(), void_reason: why, utr: null, note: `Recorded by mistake: ${why}${utr ? ` (UTR ${utr})` : ""}` });
+      if (ms) ms.status = "cancelled";
+      syncDevice(memberById(p.member_id));
+      return payOut(p);
+    }
     if (p.status !== "pending") fail(400, `Payment is already ${p.status}`);
-    if (b2 === "verify") verify(p);
+    if (b2 === "verify") verify(p, null, u.id);
     if (b2 === "reject") { p.status = "rejected"; p.note = (b.note as string) || "Payment not received"; p.verified_at = nowStamp(); const ms = db.ms.find((x) => x.id === p.membership_id); if (ms) ms.status = "cancelled"; }
     return payOut(p);
   }
@@ -501,7 +588,7 @@ function route(method: string, s: string[], q: URLSearchParams, b: Body, token: 
       if (db.pays.some((x) => x.member_id === m.id && x.status === "pending")) fail(409, "You already have a payment waiting for verification");
       const r = quote(db, p, m, (b.code as string) ?? null);
       const ms = newMembership(m, p, r, "pending");
-      const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: r.price, method: "upi", utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null };
+      const pay: PAY = { id: nid(), member_id: m.id, membership_id: ms.id, amount: r.price, method: "upi", utr, status: "pending", note: null, receipt_no: null, created_at: nowStamp(), verified_at: null, source: "member_upi" };
       db.pays.push(pay);
       return payOut(pay);
     }
@@ -734,11 +821,11 @@ function importRoute(b1: string, b: Body): unknown {
       db.users.push(nu);
       const num = Math.max(0, ...db.members.map((x) => x.id)) + 1;
       m = { id: num, user_id: nu.id, code: "M" + String(num).padStart(4, "0"), gender: null, dob: null, address: null, emergency_contact: null,
-        joined_on: addDays(r.paid_till!, -(p.duration_days - 1)), trainer_id: null, notes: null, device_enabled: null, fp: false, pin: r.machine_user_id ?? nextPin(), source: "import" };
+        joined_on: periodStart(p, r.paid_till!), trainer_id: null, notes: null, device_enabled: null, fp: false, pin: r.machine_user_id ?? nextPin(), source: "import" };
       db.members.push(m); added++;
     }
     const imp = msOf(m).find((x) => x.source === "import");
-    const start = addDays(r.paid_till!, -(p.duration_days - 1));
+    const start = periodStart(p, r.paid_till!);
     if (imp) Object.assign(imp, { plan_id: p.id, start_date: start, end_date: r.paid_till });
     else if (!msOf(m).some((x) => x.status === "active" && x.end_date! >= r.paid_till!))
       db.ms.push({ id: nid(), member_id: m.id, plan_id: p.id, start_date: start, end_date: r.paid_till, amount: 0, list_price: 0, discount: 0, offer_id: null, discount_note: null, status: "active", created_at: nowStamp(), source: "import" });
@@ -791,7 +878,7 @@ function cleanJoin(b: Body) {
 const formInfo = () => ({ gym_name: db.gym.gym_name, logo: "/logo.png", timings: db.gym.timings, terms: db.terms,
   plans: db.plans.filter((p) => p.is_active).sort((x, y) => x.duration_days - y.duration_days).map((p) => {
     const q = quote(db, p, null, null);
-    return { id: p.id, name: p.name, duration_days: p.duration_days, price: p.price, offer_price: q.price !== p.price ? q.price : null, offer_name: q.offer_name };
+    return { id: p.id, name: p.name, duration_days: p.duration_days, duration_months: p.duration_months ?? null, price: p.price, offer_price: q.price !== p.price ? q.price : null, offer_name: q.offer_name };
   }) });
 const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (x) => x.toString(16).padStart(2, "0")).join("");
 function saveForm(j: JR, b: Body) {
@@ -847,7 +934,7 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
     j.status = "rejected"; j.reject_reason = why; return jrOut(j);
   }
   if (b.edits !== undefined && b.edits !== null && Number(b.edits) !== (j.edits ?? 0)) fail(409, "They changed their details just now. Check them again before approving.");
-  if (b.custom_amount !== undefined && b.custom_amount !== null && !String(b.reason ?? "").trim()) fail(422, "write why you are giving a custom price");
+  if (b.custom_amount !== undefined && b.custom_amount !== null && String(b.reason ?? "").trim().length < 3) fail(422, "write why you are giving a different price (at least 3 letters)");
   // approve: all or nothing (work on a copy, keep it only if every step passed)
   const before = JSON.stringify(db);
   try {
@@ -856,7 +943,7 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
     const t = today(), start = (b.start_date as string) || t;
     if (start > t || start < addDays(t, -31)) fail(400, "Pick a date in the last month.");
     const renewId = b.renew_member_id ? Number(b.renew_member_id) : null;
-    if (!renewId && addDays(start, planOf(Number(b.plan_id)).duration_days - 1) < t) fail(400, "From that date this plan would already be over. Pick a later start date.");
+    if (!renewId && planEnd(planOf(Number(b.plan_id)), start) < t) fail(400, "From that date this plan would already be over. Pick a later start date.");
     let m: M;
     if (renewId) { m = memberById(renewId); if (!userOf(m).is_active) fail(400, `${userOf(m).name} is marked as left. Bring them back first.`); }
     else {
@@ -877,7 +964,7 @@ function joinRequests(method: string, u: U, id: string | undefined, act: string 
     // the owner's field wins, even when they cleared it; otherwise the ID the visitor typed
     const utr = "utr" in b ? (b.utr as string | null) : (b.method === "upi" ? (j.f.utr as string) : null);
     const pay = deskPayment(m, { plan_id: Number(b.plan_id), method: String(b.method), utr,
-      ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start);
+      ...(b.custom_amount !== undefined && b.custom_amount !== null ? { amount: Number(b.custom_amount), discount_reason: (b.reason as string) ?? null } : {}) }, u, renewId ? null : start, "join");
     j.status = "approved"; j.member_id = m.id;
     return { member: memberOut(m), receipt_no: pay.receipt_no, machine_user_id: m.pin, sync_mode: db.sync_mode, valid_till: status(m).end_date, amount: pay.amount };
   } catch (e) { db = JSON.parse(before); throw e; }

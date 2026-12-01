@@ -25,6 +25,7 @@ export default function MemberDetail() {
   const { data: admission } = useApi<Admission>(`/api/members/${id}/admission`);
   const { data: gym } = useApi<{ gym_name: string }>("/api/public/gym");
   const [renew, setRenew] = useState(false);
+  const [undo, setUndo] = useState<Payment | null>(null);
   const [editing, setEditing] = useState(false);
 
   useDocTitle(m?.name);
@@ -103,12 +104,17 @@ export default function MemberDetail() {
                     <div className="font-semibold">{p.plan_name} plan</div>
                     <div className="text-[13px] text-muted">
                       {fmtDate(p.verified_at ?? p.created_at)}, {p.method === "upi" ? "UPI" : "Cash"}
+                      {p.period_start && `, ${fmtDate(p.period_start, true)} to ${fmtDate(p.period_end)}`}
                       {p.status === "pending" && ", waiting to be confirmed"}{p.status === "rejected" && `, not received`}
                       {p.discount > 0 && `, ${p.discount_note} saved ${inr(p.discount)}`}
                     </div>
+                    {p.status === "void" && <div className="text-[13px] font-semibold text-[#a51f30]">Recorded by mistake: {p.void_reason}</div>}
                   </div>
-                  <span className="text-[13px] text-muted">{p.receipt_no}</span>
-                  <span className="h-display tabular text-[22px] font-semibold">{inr(p.amount)}</span>
+                  {p.receipt_no && <Link to={`/receipts/${p.receipt_no}`} className="inline-flex min-h-[44px] items-center text-[13px] font-semibold">Receipt</Link>}
+                  <span className={`h-display tabular text-[22px] font-semibold ${p.status === "void" ? "text-muted line-through" : ""}`}>{inr(p.amount)}</span>
+                  {owner && p.can_void && (
+                    <button onClick={() => setUndo(p)} className="min-h-[44px] w-full text-left text-[13px] font-semibold text-[#a51f30] sm:w-auto">Recorded by mistake?</button>
+                  )}
                 </div>
               ))}
             </Panel>
@@ -121,6 +127,8 @@ export default function MemberDetail() {
         </div>
       </div>
 
+      {undo && <UndoPaymentModal m={m} p={undo} onClose={() => setUndo(null)}
+        onDone={(msg) => { setUndo(null); toast(msg); reload(); reloadMs(); reloadPay(); }} />}
       {renew && <RenewModal member={m} onClose={() => setRenew(false)}
         onDone={(msg) => { setRenew(false); toast(msg); reload(); reloadMs(); reloadPay(); }} />}
       {tool === "end" && <EndDateModal m={m} onClose={() => setTool(null)} onDone={afterTool} />}
@@ -192,6 +200,35 @@ function useSubmit(run: () => Promise<string>, onDone: (msg: string) => void) {
 }
 
 type ToolProps = { m: Member; onClose: () => void; onDone: (msg: string) => void };
+
+/** Owner only, within 24 hours: a payment entered by mistake (wrong member, entered twice). Kept, marked void. */
+function UndoPaymentModal({ m, p, onClose, onDone }: ToolProps & { p: Payment }) {
+  const [reason, setReason] = useState("");
+  const { err, busy, submit } = useSubmit(async () => {
+    await api(`/api/payments/${p.id}/void`, { body: { reason } });
+    return `Payment ${p.receipt_no} undone.`;
+  }, onDone);
+  return (
+    <Modal title="Undo this payment?" onClose={onClose}
+      sub={`${inr(p.amount)} ${p.method === "upi" ? "UPI" : "cash"}, receipt ${p.receipt_no}`}>
+      <form onSubmit={submit} className="space-y-3.5">
+        <ul className="list-disc space-y-1 pl-5 text-[15px]">
+          <li>The {p.plan_name} plan{p.period_start ? `, ${fmtDate(p.period_start, true)} to ${fmtDate(p.period_end)},` : ""} is removed.</li>
+          <li>The money is not counted. The receipt stays, marked "recorded by mistake".</li>
+          <li>If nothing else covers today, {m.name.split(" ")[0]} may lose fingerprint access.</li>
+        </ul>
+        <Field label="Why" hint="Kept in the log, for example: wrong member, entered twice.">
+          <input className="input" value={reason} onChange={(e) => setReason(e.target.value)} minLength={3} maxLength={200} required autoFocus />
+        </Field>
+        <ErrorText>{err}</ErrorText>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Keep it</Button>
+          <Button type="submit" variant="red" busy={busy} disabled={reason.trim().length < 3}>Yes, undo this payment</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
 
 function EndDateModal({ m, onClose, onDone }: ToolProps) {
   const [date, setDate] = useState(m.end_date ?? todayISO());

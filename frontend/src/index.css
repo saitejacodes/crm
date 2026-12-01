@@ -35,7 +35,7 @@ body { @apply bg-chalk text-ink antialiased; font-size: 15px; line-height: 1.5; 
 :focus-visible { outline: 2px solid var(--color-plate-blue); outline-offset: 2px; }
 
 .input {
-  @apply w-full rounded-md border border-line bg-white px-3 py-2 text-base outline-none transition-colors
+  @apply min-h-[44px] w-full rounded-md border border-line bg-white px-3 py-2 text-base outline-none transition-colors
     focus:border-plate-blue focus:ring-2 focus:ring-plate-blue-soft disabled:bg-chalk;
 }
 .label { @apply mb-1 block text-sm font-medium text-muted; }
@@ -60,4 +60,10 @@ input, textarea, select { font-size: max(16px, 1em); } /* stops iPhone zooming i
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+
+/* receipts print on their own: hide the app around them */
+@media print {
+  [data-noprint] { display: none !important; }
+  body { background: #fff; }
 }

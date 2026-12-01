@@ -132,7 +132,7 @@ export default function JoinForm({ t, plans, terms, initial, submitLabel, busy, 
                 <button type="button" role="radio" aria-checked={on} key={p.id} onClick={() => setV({ ...v, preferred_plan_id: on ? null : p.id })}
                   className={`min-h-[72px] rounded-lg border-2 px-3 py-2 text-left ${on ? "border-plate-blue bg-plate-blue-soft" : "border-line bg-white"}`}>
                   <span className="block font-semibold">{p.name}</span>
-                  <span className="block text-[13px] text-muted">{t.days(p.duration_days)}</span>
+                  <span className="block text-[13px] text-muted">{p.duration_months ? t.months(p.duration_months) : t.days(p.duration_days)}</span>
                   <span className="tabular block">
                     {p.offer_price !== null ? <><s className="text-muted">{inr(p.price)}</s> <strong>{inr(p.offer_price)}</strong></> : <strong>{inr(p.price)}</strong>}
                   </span>

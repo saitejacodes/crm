@@ -20,6 +20,7 @@ const GoLive = lazy(() => import("./pages/GoLive"));
 const Offers = lazy(() => import("./pages/Offers"));
 const Payments = lazy(() => import("./pages/Payments"));
 const Plans = lazy(() => import("./pages/Plans"));
+const Receipt = lazy(() => import("./pages/Receipt"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Team = lazy(() => import("./pages/Team"));
 const Workouts = lazy(() => import("./pages/Workouts"));
@@ -47,6 +48,8 @@ export default function App() {
     <Routes>
       <Route path="/login" element={<Navigate to={home} replace />} />
       <Route path="/kiosk" element={user.role === "trainer" ? <Navigate to={home} /> : <Kiosk />} />
+      {/* outside the app frame so it prints clean */}
+      <Route path="/receipts/:no" element={user.role === "trainer" ? <Navigate to={home} /> : <Receipt />} />
       <Route element={<Layout />}>
         <Route index element={user.role === "trainer" ? <Navigate to="/members" replace /> : <Dashboard />} />
         <Route path="members" element={<Members />} />
